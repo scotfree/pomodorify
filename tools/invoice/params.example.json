@@ -1,0 +1,21 @@
+{
+  "company": {
+    "name": "Your Company LLC",
+    "contact": "Your Name",
+    "street": "123 Example St",
+    "city": "Exampletown, CA  95000",
+    "tax_id": "00-0000000"
+  },
+  "project": "Example Project",
+  "rate": 100,
+  "due_days": 30,
+  "contract": { "date": "2026-01-15", "amount": 20000 },
+  "prior_invoices": [
+    { "date": "2026-10-01", "label": "Invoice 1", "amount": 1500.0 }
+  ],
+  "task_map": {
+    "Pomodorify project name": "Task 1: Mapping",
+    "Another project": "Task 2: Outreach",
+    "A project you don't bill": null
+  }
+}

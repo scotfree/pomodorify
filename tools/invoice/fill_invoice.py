@@ -58,7 +58,7 @@ def main(argv=None):
 
     invoice = build_invoice(hours, params, label, args.date)
     if not invoice.lines:
-        sys.exit("No billable hours: the hours files are empty, or every project is mapped to null.")
+        sys.exit("No billable hours: the hours files are empty, or task_map matches none of their projects.")
 
     context = template_context(invoice, params, args.invoice_no, args.date, args.period_start, args.period_end, due)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -71,7 +71,7 @@ def main(argv=None):
     print("Projects:")
     for project in sorted(hours, key=str.lower):
         task = task_for(project, task_map)
-        where = "excluded (null in task_map)" if task is None else ("" if task == project else f"→ {task}")
+        where = "excluded (not in task_map)" if task is None else ("" if task == project else f"→ {task}")
         print(f"  {hours[project]:>7.2f} h  {project}  {where}".rstrip())
     print("Invoice lines:")
     for line in invoice.lines:

@@ -69,9 +69,14 @@ def merge_hours(named_files):
 
 
 def task_for(project, task_map):
-    """The task a project is billed under: its task_map entry, else its own name.
-    None means excluded (mapped to null, e.g. another client's project)."""
-    return task_map.get(project, project)
+    """The task a project is billed under, or None if it's left out.
+
+    No task_map (or an empty one): every project, under its own name.
+    A task_map: only the projects it lists, under their mapped names (null also leaves one out).
+    """
+    if not task_map:
+        return project
+    return task_map.get(project)
 
 
 def group_hours(hours, task_map):

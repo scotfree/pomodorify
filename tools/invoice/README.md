@@ -43,10 +43,10 @@ tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py \
 - `project`, `rate`, `due_days`.
 - `contract`: `{date, amount}`, the top row of the budget ledger.
 - `prior_invoices`: `[{date, label, amount}]`, oldest first.
-- `task_map` (optional): Pomodorify project name → scope-of-work task. Projects that map to the same task are
-  summed. A project not in the map is billed under its own name; one mapped to `null` is left out (e.g. another
-  client's work in the same export). **Every project in the exports is billed unless mapped to `null`**, so
-  check the "Projects:" list the script prints before sending.
+- `task_map` (optional): Pomodorify project name (as in the export) → task name on the invoice. Projects that
+  map to the same task are summed. **With a map, only the projects it lists are billed**; without one (or with
+  `{}`), every project in the exports is billed under its own name. `null` also leaves a project out. The
+  "Projects:" list the script prints shows where each one went.
 
 ## Templates
 

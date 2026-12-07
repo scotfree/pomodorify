@@ -19,7 +19,7 @@ from pathlib import Path
 import jinja2
 from docxtpl import DocxTemplate
 
-from invoice_calc import build_invoice, default_due_date, format_money, merge_hours, record_invoice, template_context
+from invoice_calc import build_invoice, default_due_date, format_money, merge_hours, record_invoice, task_for, template_context
 
 HERE = Path(__file__).resolve().parent
 
@@ -58,7 +58,7 @@ def main(argv=None):
 
     invoice = build_invoice(hours, params, label, args.date)
     if not invoice.lines:
-        sys.exit("No billable hours: no project in the hours files is in task_map.")
+        sys.exit("No billable hours: the hours files are empty, or every project is mapped to null.")
 
     context = template_context(invoice, params, args.invoice_no, args.date, args.period_start, args.period_end, due)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -67,11 +67,16 @@ def main(argv=None):
     except jinja2.TemplateError as e:
         sys.exit(f"Template error in {args.template}: {e}")
 
+    task_map = params.get("task_map", {})
+    print("Projects:")
+    for project in sorted(hours, key=str.lower):
+        task = task_for(project, task_map)
+        where = "excluded (null in task_map)" if task is None else ("" if task == project else f"→ {task}")
+        print(f"  {hours[project]:>7.2f} h  {project}  {where}".rstrip())
+    print("Invoice lines:")
     for line in invoice.lines:
         print(f"  {line.hours:>7.2f} h  {line.task}  {format_money(line.total)}")
     print(f"Total due {format_money(invoice.total_due)}, remaining budget {format_money(invoice.remaining)}")
-    for project, h in sorted(invoice.skipped.items()):
-        print(f"  skipped (not in task_map): {project} ({h:.2f} h)")
     print(f"Wrote {out}")
 
     if args.record:

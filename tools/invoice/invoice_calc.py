@@ -68,17 +68,19 @@ def merge_hours(named_files):
     return totals, duplicates
 
 
-def group_hours(hours, task_map):
-    """Sum hours per task. Projects missing from task_map (or mapped to null) are skipped.
+def task_for(project, task_map):
+    """The task a project is billed under: its task_map entry, else its own name.
+    None means excluded (mapped to null, e.g. another client's project)."""
+    return task_map.get(project, project)
 
-    The hours file holds everything logged, including other clients' projects,
-    so only mapped projects are billed.
-    """
+
+def group_hours(hours, task_map):
+    """Sum hours per task. Returns (by_task, skipped) where skipped holds excluded projects."""
     by_task = {}
     skipped = {}
     for project, h in hours.items():
-        task = task_map.get(project)
-        if not task:
+        task = task_for(project, task_map)
+        if task is None:
             skipped[project] = h
             continue
         by_task[task] = by_task.get(task, 0) + h

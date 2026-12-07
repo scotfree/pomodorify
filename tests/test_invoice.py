@@ -27,10 +27,20 @@ class GroupHours(unittest.TestCase):
         by_task, _ = group_hours({"repo-a": 1.5, "repo-b": 2.25}, PARAMS["task_map"])
         self.assertEqual(by_task, {"Task 1": 3.75})
 
-    def test_unmapped_and_null_mapped_projects_are_skipped(self):
-        by_task, skipped = group_hours({"repo-c": 1, "other-client": 2, "mystery": 3}, PARAMS["task_map"])
+    def test_unmapped_projects_bill_under_their_own_name(self):
+        by_task, skipped = group_hours({"repo-c": 1, "mystery": 3}, PARAMS["task_map"])
+        self.assertEqual(by_task, {"Task 2": 1, "mystery": 3})
+        self.assertEqual(skipped, {})
+
+    def test_null_mapped_projects_are_excluded(self):
+        by_task, skipped = group_hours({"repo-c": 1, "other-client": 2}, PARAMS["task_map"])
         self.assertEqual(by_task, {"Task 2": 1})
-        self.assertEqual(skipped, {"other-client": 2, "mystery": 3})
+        self.assertEqual(skipped, {"other-client": 2})
+
+    def test_no_task_map_bills_everything_as_is(self):
+        by_task, skipped = group_hours({"repo-a": 1, "repo-b": 2}, {})
+        self.assertEqual(by_task, {"repo-a": 1, "repo-b": 2})
+        self.assertEqual(skipped, {})
 
 
 class BuildInvoice(unittest.TestCase):

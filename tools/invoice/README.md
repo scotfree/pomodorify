@@ -1,6 +1,6 @@
 # Invoice filler
 
-Fills a .docx invoice template from one or more Pomodorify hours exports. Not part of the site;
+Fills a .docx invoice template from one or more Pomodorify task files. Not part of the site;
 nothing here is deployed.
 
 ## Files
@@ -18,6 +18,24 @@ cd tools/invoice
 python3 -m venv .venv && .venv/bin/pip install docxtpl
 mkdir -p local && cp params.example.json local/params.json   # then edit it
 ```
+
+## Task files
+
+JSON keyed by project name. Each value is either the hours (what the apps' EXPORT writes today) or a
+hand-edited dict:
+
+```json
+"Salmon-Creek-Systems/internal#296 Refreshed core inventory": {
+  "hours": 1.0,
+  "description": "Refreshed the core inventory layers",
+  "issues": "",
+  "next": "continue on this deliverable"
+}
+```
+
+A bare number, or a missing field, gets `description` = the project name, `issues` = empty and
+`next` = "continue on this deliverable". When entries combine (the same project in several files, or several
+projects mapped to one task), hours are summed and the distinct non-empty texts are joined with "; ".
 
 ## Run
 
@@ -65,7 +83,8 @@ Tokens (all display strings, already formatted):
 | `{{ period }}` (or `period_start`, `period_end`) | `11/01/2026 – 11/30/2026` |
 | `{{ project }}` | from params |
 | `{{ company.name }}`, `.contact`, `.street`, `.city`, `.tax_id` | from params |
-| `lines`: `{{ l.task }}`, `{{ l.hours }}`, `{{ l.rate }}`, `{{ l.total }}` | one per task |
+| `lines`: `{{ l.task }}`, `{{ l.hours }}`, `{{ l.rate }}`, `{{ l.total }}`, `{{ l.description }}`, `{{ l.issues }}`, `{{ l.next }}` | one per task |
+| `issue_lines`: `{{ l.task }}`, `{{ l.issues }}` | only tasks with issues; one "None" row if there are none |
 | `{{ total_hours }}`, `{{ total_due }}` | `19.35`, `$1,935.00` |
 | `{{ contract.date }}`, `{{ contract.amount }}` | ledger top row |
 | `invoices`: `{{ i.date }}`, `{{ i.label }}`, `{{ i.amount }}` | prior invoices plus this one |
@@ -73,5 +92,5 @@ Tokens (all display strings, already formatted):
 | `{{ params.anything }}` | any extra field you add to params |
 
 `local/ncrp-template.docx` is the NCRP service invoice / progress report (the Word original) with its content
-controls removed and these tokens in place. The progress report repeats `lines` in each of its three sections,
-with "`{{ l.hours }}` hours this period." in the first.
+controls removed and these tokens in place. The progress report's three sections hold each task's
+`description`, its `issues` (from `issue_lines`) and its `next`.

@@ -19,7 +19,7 @@ from pathlib import Path
 import jinja2
 from docxtpl import DocxTemplate
 
-from invoice_calc import build_invoice, default_due_date, format_money, merge_hours, record_invoice, task_for, template_context
+from invoice_calc import build_invoice, default_due_date, format_money, merge_exports, record_invoice, task_for, template_context
 
 HERE = Path(__file__).resolve().parent
 
@@ -35,7 +35,7 @@ def render(template_path, context, out_path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("hours", type=Path, nargs="+", help="hours JSON exports ({project: hours}), summed")
+    ap.add_argument("hours", type=Path, nargs="+", help="task exports: {project: hours} or {project: {hours, description, issues, next}}; merged")
     ap.add_argument("--template", type=Path, required=True, help="docxtpl .docx template")
     ap.add_argument("--params", type=Path, default=HERE / "local" / "params.json")
     ap.add_argument("--invoice-no", required=True)
@@ -48,7 +48,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     params = json.loads(args.params.read_text())
-    hours, duplicates = merge_hours([(str(p), json.loads(p.read_text())) for p in args.hours])
+    entries, duplicates = merge_exports([(str(p), json.loads(p.read_text())) for p in args.hours])
     for name, earlier in duplicates:
         print(f"warning: skipped {name}: same contents as {earlier}", file=sys.stderr)
 
@@ -56,7 +56,7 @@ def main(argv=None):
     due = args.due or default_due_date(args.date, params.get("due_days", 30))
     out = args.out or HERE / "local" / f"invoice-{args.invoice_no}.docx"
 
-    invoice = build_invoice(hours, params, label, args.date)
+    invoice = build_invoice(entries, params, label, args.date)
     if not invoice.lines:
         sys.exit("No billable hours: the hours files are empty, or task_map matches none of their projects.")
 
@@ -69,10 +69,10 @@ def main(argv=None):
 
     task_map = params.get("task_map", {})
     print("Projects:")
-    for project in sorted(hours, key=str.lower):
+    for project in sorted(entries, key=str.lower):
         task = task_for(project, task_map)
         where = "excluded (not in task_map)" if task is None else ("" if task == project else f"→ {task}")
-        print(f"  {hours[project]:>7.2f} h  {project}  {where}".rstrip())
+        print(f"  {entries[project]['hours']:>7.2f} h  {project}  {where}".rstrip())
     print("Invoice lines:")
     for line in invoice.lines:
         print(f"  {line.hours:>7.2f} h  {line.task}  {format_money(line.total)}")

@@ -1,4 +1,4 @@
-"""Pure invoice arithmetic: hours JSON + params -> line items, total, budget ledger.
+"""Pure invoice arithmetic: task exports + params -> line items, total, budget ledger.
 
 No docx here, so it's testable with plain Python (tests/test_invoice.py).
 Money is Decimal, rounded to cents per line; hours are rounded to 2 decimals
@@ -27,6 +27,9 @@ class LineItem:
     hours: Decimal
     rate: Decimal
     total: Decimal
+    description: str = ""
+    issues: str = ""
+    next: str = ""
 
 
 @dataclass
@@ -46,15 +49,44 @@ class Invoice:
     remaining: Decimal
 
 
-def merge_hours(named_files):
-    """Sum hours per project across several exports.
+TEXT_FIELDS = ("description", "issues", "next")
+DEFAULT_NEXT = "continue on this deliverable"
 
-    named_files: [(name, {project: hours})]. A file whose contents equal an earlier
-    file's is skipped: Spotless and the track app share one store, so exporting
-    from both in the same browser gives the same data twice.
-    Returns (totals, duplicates) where duplicates is [(name, name_of_earlier_copy)].
+
+def to_entry(project, value):
+    """One export value as {hours, description, issues, next}.
+
+    Hand-edited files hold that dict; the apps' own export holds just the hours,
+    which gets the same defaults the hand-edited files started from.
     """
-    totals = {}
+    defaults = {"hours": 0, "description": project, "issues": "", "next": DEFAULT_NEXT}
+    if isinstance(value, dict):
+        return {**defaults, **value}
+    return {**defaults, "hours": value}
+
+
+def combine(a, b):
+    """Two entries for the same project or task: hours summed, distinct non-empty text joined with '; '."""
+    out = {"hours": a["hours"] + b["hours"]}
+    for field in TEXT_FIELDS:
+        parts = []
+        for text in (a[field], b[field]):
+            for part in text.split("; "):
+                if part and part not in parts:
+                    parts.append(part)
+        out[field] = "; ".join(parts)
+    return out
+
+
+def merge_exports(named_files):
+    """Merge several exports into {project: entry}.
+
+    named_files: [(name, {project: hours or entry dict})]. A file whose contents equal
+    an earlier file's is skipped: Spotless and the track app share one store, so
+    exporting from both in the same browser gives the same data twice.
+    Returns (entries, duplicates) where duplicates is [(name, name_of_earlier_copy)].
+    """
+    entries = {}
     seen = []           # (name, data) of files used so far
     duplicates = []
     for name, data in named_files:
@@ -63,9 +95,10 @@ def merge_hours(named_files):
             duplicates.append((name, earlier))
             continue
         seen.append((name, data))
-        for project, h in data.items():
-            totals[project] = totals.get(project, 0) + h
-    return totals, duplicates
+        for project, value in data.items():
+            entry = to_entry(project, value)
+            entries[project] = combine(entries[project], entry) if project in entries else entry
+    return entries, duplicates
 
 
 def task_for(project, task_map):
@@ -79,29 +112,31 @@ def task_for(project, task_map):
     return task_map.get(project)
 
 
-def group_hours(hours, task_map):
-    """Sum hours per task. Returns (by_task, skipped) where skipped holds excluded projects."""
+def group_by_task(entries, task_map):
+    """Combine project entries per task. Returns (by_task, skipped): skipped is {project: hours}."""
     by_task = {}
     skipped = {}
-    for project, h in hours.items():
+    for project, entry in entries.items():
         task = task_for(project, task_map)
         if task is None:
-            skipped[project] = h
+            skipped[project] = entry["hours"]
             continue
-        by_task[task] = by_task.get(task, 0) + h
+        by_task[task] = combine(by_task[task], entry) if task in by_task else entry
     return by_task, skipped
 
 
-def build_invoice(hours, params, invoice_label, invoice_date):
+def build_invoice(entries, params, invoice_label, invoice_date):
     rate = to_decimal(params["rate"])
-    by_task, skipped = group_hours(hours, params.get("task_map", {}))
+    by_task, skipped = group_by_task(entries, params.get("task_map", {}))
 
     lines = []
     for task in sorted(by_task, key=str.lower):
-        h = round2(by_task[task])
+        entry = by_task[task]
+        h = round2(entry["hours"])
         if h <= 0:
             continue
-        lines.append(LineItem(task, h, rate, (h * rate).quantize(CENT, rounding=ROUND_HALF_UP)))
+        total = (h * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        lines.append(LineItem(task, h, rate, total, entry["description"], entry["issues"], entry["next"]))
     total_due = sum((line.total for line in lines), Decimal("0.00"))
 
     contract_params = params["contract"]
@@ -149,9 +184,13 @@ def template_context(invoice, params, invoice_no, invoice_date, period_start, pe
         "project": params["project"],
         "company": params["company"],
         "lines": [
-            {"task": l.task, "hours": f"{l.hours:.2f}", "rate": format_money(l.rate), "total": format_money(l.total)}
+            {"task": l.task, "hours": f"{l.hours:.2f}", "rate": format_money(l.rate), "total": format_money(l.total),
+             "description": l.description, "issues": l.issues, "next": l.next}
             for l in invoice.lines
         ],
+        # The issues section lists only tasks with issues, or one "None" row.
+        "issue_lines": [{"task": l.task, "issues": l.issues} for l in invoice.lines if l.issues]
+                       or [{"task": "", "issues": "None"}],
         "total_hours": f"{sum(l.hours for l in invoice.lines):.2f}",
         "total_due": format_money(invoice.total_due),
         "contract": {"date": format_date(invoice.contract.date), "amount": format_money(invoice.contract.amount)},

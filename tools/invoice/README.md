@@ -9,6 +9,9 @@ nothing here is deployed.
 - `invoice_calc.py`: the arithmetic (merging exports, line items, totals, budget ledger) and the template
   context. Plain Python, so `tests/test_invoice.py` runs without the venv.
 - `params.example.json`: the shape of the reusable params file, with dummy values.
+- `prep_ncrp_template.py`: turns the NCRP Word template into the tokenized one (see its docstring for the
+  hand edits made since).
+- `dump_docx.py`: prints a .docx's paragraphs and table cells, to check a template or an invoice.
 - `local/` (gitignored; the repo is public): templates, `params.json`, hours exports, filled invoices.
 
 ## Setup

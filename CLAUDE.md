@@ -12,6 +12,8 @@ Pomodorify is a pure client-side static web app. No build step, no package manag
 
 - **Help page** (`/help/index.html`, `frontend/help/`): one page for both Spotless and the track app (the general idea, then short illustrated steps for the core tasks). Every panel in both apps has a small `?` (`.help-link`, top right) that opens it in a new tab at the matching section (`#start`, `#task`, `#create`, `#spotify`, `#github`); the track login screen links to `#spotify`. Neither app imports anything from it. Screenshots are JPEGs captured from the real pages with stubbed services: re-run `tools/help-screenshots.cjs` after UI changes.
 
+- **Invoice tool** (`tools/invoice/`, never deployed): a Python CLI that fills a .docx invoice template (docxtpl / Jinja tokens) from task JSON files and a per-project params file. See `tools/invoice/README.md`. Its venv (`tools/invoice/.venv`, docxtpl) and `tools/invoice/local/` (real templates, params with tax ID and client details, filled invoices) are gitignored: **the repo is public, so nothing client-specific is ever committed.**
+
 Deployed at `https://pomodorifi.es`.
 
 ## CRITICAL: keep the two apps separate
@@ -52,7 +54,11 @@ node tests/track.test.mjs
 node tests/spotless.test.mjs
 ```
 
-CI runs all three. `tests/test.mjs` covers the root app's pure functions in `frontend/utils.js`. The `selectTracksForDuration` function accepts an injectable shuffle function as a third argument (defaults to `Math.random`).
+```bash
+tools/invoice/.venv/bin/python tests/test_invoice.py   # or python3: the 2 docx render tests then skip
+```
+
+CI runs the three Node suites, not the invoice tests yet (#31). `tests/test.mjs` covers the root app's pure functions in `frontend/utils.js`. The `selectTracksForDuration` function accepts an injectable shuffle function as a third argument (defaults to `Math.random`).
 
 `tests/track.test.mjs` covers the track app. Everything with logic takes its dependencies (storage, `now`, `fetch`, the SDK loader, `random`) as injectable arguments. That includes the playback adapter, which is tested against a fake `Spotify.Player`. The end-detection fixtures are real Safari spike logs. DOM wiring (`track/track.js`) and the real SDK are tested by hand in the browser.
 
@@ -151,3 +157,7 @@ Everything lives in a single `PomodorifyApp` class (`frontend/app.js`). The UI h
 - Issues created from the track app get the `pomodorify created` label and are assigned to the viewer
 - GitHub auth is a pasted classic PAT, because fine-grained tokens reportedly can't access user-owned Projects v2 (not verified)
 - Logging always records actual time played. There's no "undo / don't log" in v1; Clear plus the JSON export cover mistakes
+- Invoice tool: one params file per billed project (`--params`), not a multi-project file. Scot chose this because it isn't known whether a client wants projects merged on one invoice
+- Invoice tool: templates use explicit tokens rather than the script finding cells by header text, so the mapping lives in the template and other templates need no code. Content controls are removed from Word templates when tokenizing (they keep the grey placeholder style, and some are data-bound to document properties)
+- Invoice tool: with a `task_map`, only the projects it lists are billed; without one, everything is. Scot's rule, after both stricter and looser defaults surprised him
+- Invoice tool: task files are hand-edited JSON (`{project: {hours, description, issues, next}}`, bare hours also accepted). Don't change the apps' export to match yet: Scot expects how this data is produced to change a lot. Hours are cumulative since the last Clear, not per period (#32)

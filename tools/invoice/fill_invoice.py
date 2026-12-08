@@ -8,6 +8,10 @@
 The template is a .docx with Jinja tokens ({{ total_due }}, {%tr for l in lines %} rows…);
 the tokens it can use are listed in README.md. Hours from all files are summed per project;
 a file identical to an earlier one is skipped with a warning.
+
+With --github, the files only say which issues were worked on: hours, description, issues
+and next come from the GitHub issues themselves (see github_source.py). Needs GITHUB_TOKEN,
+GH_TOKEN or a `gh auth login`, with read access to the repos and projects.
 """
 
 import argparse
@@ -20,6 +24,7 @@ import jinja2
 from docxtpl import DocxTemplate
 
 from invoice_calc import build_invoice, default_due_date, format_money, merge_exports, record_invoice, task_for, template_context
+from github_source import DEFAULT_HOURS_FIELDS, entries_from_github, fetch_issue, github_token
 
 HERE = Path(__file__).resolve().parent
 
@@ -45,12 +50,30 @@ def main(argv=None):
     ap.add_argument("--due", help="YYYY-MM-DD (default: date + params due_days)")
     ap.add_argument("--out", type=Path, help="default local/invoice-<no>.docx")
     ap.add_argument("--record", action="store_true", help="put this invoice in prior_invoices in the params file")
+    ap.add_argument("--github", action="store_true",
+                    help="take hours and the narrative fields from the GitHub issues; the files only list which issues")
     args = ap.parse_args(argv)
 
     params = json.loads(args.params.read_text())
     entries, duplicates = merge_exports([(str(p), json.loads(p.read_text())) for p in args.hours])
     for name, earlier in duplicates:
         print(f"warning: skipped {name}: same contents as {earlier}", file=sys.stderr)
+
+    task_map = params.get("task_map", {})
+    if args.github:
+        token = github_token()
+        if not token:
+            sys.exit("--github needs a token: set GITHUB_TOKEN (or GH_TOKEN), or run `gh auth login`.")
+        fields = params.get("hours_fields", DEFAULT_HOURS_FIELDS)
+        entries, report, errors = entries_from_github(
+            entries, task_map, fields, lambda owner, repo, number: fetch_issue(owner, repo, number, token))
+        if errors:
+            for project, message in errors:
+                print(f"error: {project}: {message}", file=sys.stderr)
+            sys.exit("Couldn't read every issue from GitHub, so no invoice was written.")
+        print("From GitHub (local → GitHub hours):")
+        for project, source, local_hours, github_hours in sorted(report, key=lambda r: r[0].lower()):
+            print(f"  {local_hours:>7.2f} → {github_hours:>7.2f} h  {project}  [{source}]")
 
     label = f"Invoice {args.invoice_no}"
     due = args.due or default_due_date(args.date, params.get("due_days", 30))
@@ -67,7 +90,6 @@ def main(argv=None):
     except jinja2.TemplateError as e:
         sys.exit(f"Template error in {args.template}: {e}")
 
-    task_map = params.get("task_map", {})
     print("Projects:")
     for project in sorted(entries, key=str.lower):
         task = task_for(project, task_map)

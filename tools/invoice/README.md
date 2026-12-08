@@ -6,6 +6,7 @@ nothing here is deployed.
 ## Files
 
 - `fill_invoice.py`: the CLI (needs docxtpl, in the venv).
+- `github_source.py`: with `--github`, builds the task entries from the GitHub issues (below).
 - `invoice_calc.py`: the arithmetic (merging exports, line items, totals, budget ledger) and the template
   context. Plain Python, so `tests/test_invoice.py` runs without the venv.
 - `params.example.json`: the shape of the reusable params file, with dummy values.
@@ -58,12 +59,45 @@ tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py \
 - `--record` writes this invoice into `prior_invoices` in the params file, so the next invoice's ledger includes
   it. Re-running an invoice number replaces that entry instead of adding a second one.
 
+## Hours and narrative from GitHub (`--github`)
+
+The apps log hours onto the GitHub issue itself, so with `--github` the hours files only say *which*
+issues were worked on (their keys are the apps' issue labels, `owner/repo#123 Title`). Each billed issue is
+then read from GitHub (`github_source.py`):
+
+| Field | From the issue |
+|---|---|
+| `hours` | The hours field the apps write to: for each name in `hours_fields`, an org issue field, then a Projects v2 number field. With neither, the sum of the apps' "⏱ … hours worked (Pomodorify" comments. |
+| `description` | The first paragraph of the issue's text (headings skipped), then its comments, leaving out the apps' hours comments. |
+| `issues` | Related bugs: sub-issues, and issues that link to it, whose type is Bug or that have a "bug" label. Empty if none. |
+| `next` | The parent issue, then its parent, and so on up. "continue on this deliverable" if it has none. |
+
+- Projects that aren't issues (typed task titles) keep their values from the hours files.
+- Projects `task_map` leaves out aren't looked up.
+- An issue listed under two names (renamed between exports) is billed once.
+- Before the usual output it prints each project's local and GitHub hours side by side, with where the
+  GitHub hours came from.
+- If any issue can't be read, it stops without writing an invoice.
+- GitHub's hours are the issue's running total, not hours within the billing period (#32).
+- Token: `GITHUB_TOKEN` or `GH_TOKEN`, else the GitHub CLI's login (`gh auth token`). It needs read access to
+  the repos and the projects (classic token: `repo`, `read:project`, `read:org`; for the CLI,
+  `gh auth refresh -s read:project,read:org`).
+
+```bash
+tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py --github \
+  --template tools/invoice/local/ncrp-template.docx --params tools/invoice/local/params-scvfd.json \
+  --invoice-no 2 --period-start 2026-11-01 --period-end 2026-11-30 \
+  ~/Downloads/pomodorify-hours.json
+```
+
 ## Params
 
 - `company`: your details for the header.
 - `project`, `rate`, `due_days`.
 - `contract`: `{date, amount}`, the top row of the budget ledger.
 - `prior_invoices`: `[{date, label, amount}]`, oldest first.
+- `hours_fields` (optional, `--github` only): the hours field names to look for, in order. Default
+  `["Worked Hours", "Time Actual[hours]"]`, the apps' default.
 - `task_map` (optional): Pomodorify project name (as in the export) → task name on the invoice. Projects that
   map to the same task are summed. **With a map, only the projects it lists are billed**; without one (or with
   `{}`), every project in the exports is billed under its own name. `null` also leaves a project out. The

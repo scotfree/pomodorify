@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "invoice"))
 
+from github_source import (entries_from_github, entry_from_issue, first_paragraph, hours_from, parent_chain,
+                           parse_issue_ref, related_bugs, description_from)
 from invoice_calc import (DEFAULT_NEXT, build_invoice, combine, default_due_date, format_date, format_money,
                           group_by_task, merge_exports, record_invoice, template_context, to_entry)
 
@@ -219,6 +221,138 @@ class Formatting(unittest.TestCase):
     def test_money(self):
         self.assertEqual(format_money(Decimal("1234567.5")), "$1,234,567.50")
 
+
+
+# --- GitHub issues as the source (github_source.py) ---
+
+ORG = {"__typename": "Organization", "login": "acme",
+       "issueFields": {"nodes": [{"id": "F1", "name": "Worked Hours"}, {}]}}
+
+
+def issue(**over):
+    base = {
+        "number": 296, "title": "Refreshed core inventory", "body": "", "url": "u",
+        "repository": {"nameWithOwner": "acme/internal", "owner": {"__typename": "User", "login": "scot"}},
+        "issueFieldValues": {"nodes": []}, "projectItems": {"nodes": []}, "comments": {"nodes": []},
+        "parent": None, "subIssues": {"nodes": []}, "timelineItems": {"nodes": []},
+    }
+    return {**base, **over}
+
+
+def project_item(field_name, number):
+    return {"project": {"title": "Board", "fields": {"nodes": [{"id": "P1", "name": field_name, "dataType": "NUMBER"}]}},
+            "fieldValues": {"nodes": [{"number": number, "field": {"id": "P1", "name": field_name}}]}}
+
+
+HOURS_COMMENT = {"body": "⏱ 1.25 hours worked (Pomodorify, 2026-11-20)\n\n<!-- pomodorify-session:abc -->"}
+
+
+class GithubRefs(unittest.TestCase):
+    def test_issue_labels_parse_and_other_projects_dont(self):
+        self.assertEqual(parse_issue_ref("Salmon-Creek-Systems/internal#296 Refreshed core inventory"),
+                         ("Salmon-Creek-Systems", "internal", 296))
+        self.assertEqual(parse_issue_ref("scotfree/pomodorify#7"), ("scotfree", "pomodorify", 7))
+        self.assertIsNone(parse_issue_ref("Writing the design doc"))
+        self.assertIsNone(parse_issue_ref("Taxes #2"))
+
+
+class GithubHours(unittest.TestCase):
+    def test_org_issue_field_first(self):
+        i = issue(repository={"nameWithOwner": "acme/internal", "owner": ORG},
+                  issueFieldValues={"nodes": [{"value": 3.5, "field": {"id": "F1", "name": "Worked Hours"}}]},
+                  projectItems={"nodes": [project_item("Time Actual[hours]", 9)]})
+        self.assertEqual(hours_from(i), (3.5, "Worked Hours"))
+
+    def test_org_field_with_no_value_counts_as_zero(self):
+        i = issue(repository={"nameWithOwner": "acme/internal", "owner": ORG})
+        self.assertEqual(hours_from(i), (0.0, "Worked Hours"))
+
+    def test_project_number_field_when_no_org_field(self):
+        i = issue(projectItems={"nodes": [project_item("time actual[hours]", 2.25)]})
+        self.assertEqual(hours_from(i), (2.25, "time actual[hours]"))
+
+    def test_hours_comments_when_no_field(self):
+        i = issue(comments={"nodes": [HOURS_COMMENT, {"body": "⏱ 0.50 hours worked (Pomodorify, 2026-11-21)"},
+                                      {"body": "I spent 9 hours worked on this (not ours)"}]})
+        self.assertEqual(hours_from(i), (1.75, "comments"))
+
+    def test_field_order_comes_from_params(self):
+        i = issue(repository={"nameWithOwner": "acme/internal", "owner": ORG},
+                  issueFieldValues={"nodes": [{"value": 3.5, "field": {"id": "F1", "name": "Worked Hours"}}]},
+                  projectItems={"nodes": [project_item("Time Actual[hours]", 9)]})
+        self.assertEqual(hours_from(i, ["Time Actual[hours]", "Worked Hours"]), (9.0, "Time Actual[hours]"))
+
+
+class GithubText(unittest.TestCase):
+    def test_first_paragraph_skips_headings_and_html_comments(self):
+        body = "<!-- template -->\n## Summary\n\nRefresh the  core\ninventory layers.\n\nSecond paragraph."
+        self.assertEqual(first_paragraph(body), "Refresh the core inventory layers.")
+        self.assertEqual(first_paragraph(""), "")
+        self.assertEqual(first_paragraph(None), "")
+
+    def test_description_is_first_paragraph_then_comments_without_hours_comments(self):
+        i = issue(body="Refresh the layers.\n\nDetails…",
+                  comments={"nodes": [{"body": "Parcels done.\nRoads next."}, HOURS_COMMENT, {"body": "Roads done."}]})
+        self.assertEqual(description_from(i), "Refresh the layers. Parcels done. Roads next. Roads done.")
+
+    def test_related_bugs_from_sub_issues_and_links_each_once(self):
+        bug = {"number": 14, "title": "Crash on save", "state": "OPEN",
+               "repository": {"nameWithOwner": "acme/internal"}, "issueType": {"name": "Bug"}, "labels": {"nodes": []}}
+        labelled = {"number": 3, "title": "Bad export", "state": "CLOSED", "repository": {"nameWithOwner": "acme/other"},
+                    "issueType": None, "labels": {"nodes": [{"name": "type: bug"}]}}
+        task = {"number": 15, "title": "Docs", "state": "OPEN", "repository": {"nameWithOwner": "acme/internal"},
+                "issueType": {"name": "Task"}, "labels": {"nodes": [{"name": "debug-tools"}]}}
+        i = issue(subIssues={"nodes": [bug, task]},
+                  timelineItems={"nodes": [{"source": bug}, {"source": labelled}, {"source": {}}]})
+        self.assertEqual(related_bugs(i), "#14 Crash on save (open); acme/other#3 Bad export (closed)")
+        self.assertEqual(related_bugs(issue()), "")
+
+    def test_parent_chain_nearest_first(self):
+        i = issue(parent={"number": 290, "title": "Editing tools", "repository": {"nameWithOwner": "acme/internal"},
+                          "parent": {"number": 12, "title": "Phase 2", "repository": {"nameWithOwner": "acme/plan"},
+                                     "parent": None}})
+        self.assertEqual(parent_chain(i), "#290 Editing tools; acme/plan#12 Phase 2")
+        self.assertEqual(parent_chain(issue()), "")
+
+    def test_entry_defaults_when_the_issue_is_bare(self):
+        entry, where = entry_from_issue(issue())
+        self.assertEqual(entry, {"hours": 0.0, "description": "Refreshed core inventory", "issues": "", "next": DEFAULT_NEXT})
+        self.assertEqual(where, "comments")
+
+
+class EntriesFromGithub(unittest.TestCase):
+    def test_issues_replaced_others_kept_excluded_not_fetched_renames_counted_once(self):
+        local = E({"acme/internal#296 Old title": 1.0, "acme/internal#296 New title": 0.5,
+                   "Writing the design doc": 2.0, "acme/internal#9 Other client": 4.0})
+        task_map = {"acme/internal#296 Old title": "Task 1", "acme/internal#296 New title": "Task 1",
+                    "Writing the design doc": "Task 2"}
+        fetched = []
+
+        def fetch(owner, repo, number):
+            fetched.append((owner, repo, number))
+            return issue(comments={"nodes": [{"body": "⏱ 3.00 hours worked (Pomodorify, 2026-11-20)"}]},
+                         parent={"number": 290, "title": "Editing tools", "repository": {"nameWithOwner": "acme/internal"}})
+
+        out, report, errors = entries_from_github(local, task_map, ["Worked Hours"], fetch)
+        self.assertEqual(fetched, [("acme", "internal", 296)])            # once, and not the excluded #9
+        self.assertEqual(errors, [])
+        self.assertEqual(out["acme/internal#296 Old title"]["hours"], 3.0)
+        self.assertEqual(out["acme/internal#296 Old title"]["next"], "#290 Editing tools")
+        self.assertNotIn("acme/internal#296 New title", out)              # not billed twice
+        self.assertEqual(out["Writing the design doc"]["hours"], 2.0)     # not an issue: local hours
+        self.assertEqual(out["acme/internal#9 Other client"]["hours"], 4.0)
+        sources = {project: source for project, source, _, _ in report}
+        self.assertEqual(sources["acme/internal#296 New title"], "same issue as acme/internal#296 Old title")
+        self.assertEqual(sources["Writing the design doc"], "not an issue (local hours)")
+        self.assertEqual(sources["acme/internal#296 Old title"], "comments")
+        by_task, _ = group_by_task(out, task_map)
+        self.assertEqual(hours_of(by_task), {"Task 1": 3.0, "Task 2": 2.0})
+
+    def test_fetch_errors_are_collected(self):
+        def fetch(owner, repo, number):
+            raise RuntimeError("not found")
+        _, _, errors = entries_from_github(E({"acme/x#1 A": 1, "acme/x#2 B": 1}), {}, [], fetch)
+        self.assertEqual(errors, [("acme/x#1 A", "not found"), ("acme/x#2 B", "not found")])
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@
   "project": "Example Project",
   "rate": 100,
   "due_days": 30,
+  "hours_fields": ["Worked Hours", "Time Actual[hours]"],
   "contract": { "date": "2026-01-15", "amount": 20000 },
   "prior_invoices": [
     { "date": "2026-10-01", "label": "Invoice 1", "amount": 1500.0 }

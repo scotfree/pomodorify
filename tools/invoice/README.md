@@ -98,7 +98,22 @@ then read from GitHub (`github_source.py`):
 - Before the usual output it prints each project's local and GitHub hours side by side, with where the
   GitHub hours came from.
 - If any issue can't be read, it stops without writing an invoice.
-- GitHub's hours are the issue's running total, not hours within the billing period (#32).
+- **Only hours since the last invoice are billed.** GitHub keeps one running total per issue, with no dates,
+  so each invoice bills the increase: the issue's total now minus the total saved with the previous invoice.
+  `--record` saves each issue's total with the invoice (`github_hours` in its `prior_invoices` entry, keyed
+  `owner/repo#N`, so renames don't matter). The true total is saved, not the rounded-up hours, so rounding never
+  compounds. Re-running an invoice that was already recorded measures from the invoice before it, so a
+  corrected re-run gives the same hours.
+- **Starting point, once:** if no invoice has saved totals yet, every issue's whole total would be billed (it
+  warns). Record what the last invoice billed with the export it was made from:
+
+  ```bash
+  tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py --params tools/invoice/local/params-scvfd.json \
+    --seed-billed ~/Downloads/pomodorify-hours-november.json
+  ```
+
+  That writes `billed_hours` ({issue: hours}) into the params file and stops.
+- Projects that aren't issues still bill their hours from the files as they are.
 - Token: `GITHUB_TOKEN` or `GH_TOKEN`, else the GitHub CLI's login (`gh auth token`). It needs read access to
   the repos and the projects (classic token: `repo`, `read:project`, `read:org`; for the CLI,
   `gh auth refresh -s read:project,read:org`).
@@ -115,7 +130,10 @@ tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py --github \
 - `company`: your details for the header.
 - `project`, `rate`, `due_days`.
 - `contract`: `{date, amount}`, the top row of the budget ledger.
-- `prior_invoices`: `[{date, label, amount}]`, oldest first.
+- `prior_invoices`: `[{date, label, amount}]`, oldest first. With `--github --record`, an entry also gets
+  `github_hours`: each issue's GitHub total when it was made.
+- `billed_hours` (optional): `{"owner/repo#N": hours}` already billed before any invoice saved totals; written
+  by `--seed-billed`.
 - `hours_fields` (optional, `--github` only): the hours field names to look for, in order. Default
   `["Worked Hours", "Time Actual[hours]"]`, the apps' default.
 - `task_map` (optional): Pomodorify project name (as in the export) → task name on the invoice. Projects that

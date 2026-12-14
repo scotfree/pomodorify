@@ -12,9 +12,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "invoice"))
 
 from sheet_output import link, sheet_tabs, sheet_total
-from github_source import (epic_of, entries_from_github, entry_from_issue, first_paragraph, hours_from, parent_chain,
+from github_source import (bill_since, issue_key, seed_from_export, epic_of, entries_from_github, entry_from_issue, first_paragraph, hours_from, parent_chain,
                            parse_issue_ref, related_bugs, description_from)
-from invoice_calc import (DEFAULT_NEXT, bill_hours, month_bounds, build_invoice, combine, default_due_date, format_date, format_money,
+from invoice_calc import (DEFAULT_NEXT, billed_before, bill_hours, month_bounds, build_invoice, combine, default_due_date, format_date, format_money,
                           group_by_task, merge_exports, record_invoice, template_context, to_entry)
 
 PARAMS = {
@@ -428,6 +428,49 @@ class Sheet(unittest.TestCase):
                           "parent": {"number": 2, "title": "Big epic", "url": "e", "issueType": {"name": "Epic"}, "parent": None}})
         self.assertEqual(epic_of(i), {"title": "Big epic", "url": "e"})
         self.assertIsNone(epic_of(issue()))
+
+
+class SinceLastInvoice(unittest.TestCase):
+    def test_issue_key_ignores_title_and_case(self):
+        self.assertEqual(issue_key("Acme/Internal#296 Old title"), "acme/internal#296")
+        self.assertEqual(issue_key("acme/internal#296 New title"), "acme/internal#296")
+        self.assertIsNone(issue_key("Writing the design doc"))
+
+    def test_seed_from_export_keys_by_issue(self):
+        seed = seed_from_export(E({"Acme/x#1 Old": 1.5, "acme/x#1 New": 0.5, "Taxes": 3}))
+        self.assertEqual(seed, {"acme/x#1": 2.0})
+
+    def test_billed_before_seed_then_last_invoice(self):
+        params = {"billed_hours": {"a/b#1": 2, "a/b#2": 1}, "prior_invoices": [
+            {"label": "Invoice 1", "date": "d", "amount": 1},
+            {"label": "Invoice 2", "date": "d", "amount": 1, "github_hours": {"a/b#1": 5}},
+            {"label": "Invoice 3", "date": "d", "amount": 1, "github_hours": {"a/b#1": 9, "a/b#3": 1}}]}
+        self.assertEqual(billed_before(params, "Invoice 4"), {"a/b#1": 9, "a/b#2": 1, "a/b#3": 1})
+        self.assertEqual(billed_before(params, "Invoice 3"), {"a/b#1": 5, "a/b#2": 1})   # a re-run
+        self.assertEqual(billed_before(params, "Invoice 2"), {"a/b#1": 2, "a/b#2": 1})
+        self.assertEqual(billed_before({}, "Invoice 1"), {})
+
+    def test_record_saves_totals_on_top_of_earlier_ones(self):
+        params = {"billed_hours": {"a/b#2": 1}, "prior_invoices": []}
+        updated = record_invoice(params, "Invoice 2", "2026-12-31", Decimal("300"), {"a/b#1": 4.5})
+        self.assertEqual(updated["prior_invoices"][0]["github_hours"], {"a/b#2": 1, "a/b#1": 4.5})
+        self.assertNotIn("github_hours", record_invoice(params, "Invoice 2", "d", Decimal("1"))["prior_invoices"][0])
+
+    def test_bill_since_bills_the_increase(self):
+        entries = {
+            "acme/x#1 A": {"hours": 6.5, "description": "", "issues": "", "next": "", "meta": {}},
+            "acme/x#2 B": {"hours": 1.0, "description": "", "issues": "", "next": "", "meta": {}},
+            "Writing": {"hours": 2.0, "description": "", "issues": "", "next": ""},
+            "acme/x#9 Other client": {"hours": 8.0, "description": "", "issues": "", "next": "", "meta": {}},
+        }
+        task_map = {"acme/x#1 A": "T1", "acme/x#2 B": "T1", "Writing": "T2"}
+        out, totals, rows = bill_since(entries, {"acme/x#1": 4.0, "acme/x#2": 1.5}, task_map)
+        self.assertEqual(out["acme/x#1 A"]["hours"], 2.5)
+        self.assertEqual(out["acme/x#2 B"]["hours"], 0.0)         # never below zero
+        self.assertEqual(out["Writing"]["hours"], 2.0)            # not an issue: unchanged
+        self.assertEqual(out["acme/x#9 Other client"]["hours"], 8.0)  # not billed: unchanged
+        self.assertEqual(totals, {"acme/x#1": 6.5, "acme/x#2": 1.0})
+        self.assertEqual(sorted(rows), [("acme/x#1 A", 6.5, 4.0, 2.5), ("acme/x#2 B", 1.0, 1.5, 0.0)])
 
 if __name__ == "__main__":
     unittest.main()

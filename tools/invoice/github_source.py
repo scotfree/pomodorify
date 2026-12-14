@@ -240,6 +240,47 @@ def entries_from_github(entries, task_map, field_names, fetch):
     return out, report, errors
 
 
+def issue_key(project):
+    """'Owner/Repo#12 Title' -> 'owner/repo#12' (the same for every name an issue has had), or None."""
+    ref = parse_issue_ref(project)
+    return f"{ref[0].lower()}/{ref[1].lower()}#{ref[2]}" if ref else None
+
+
+def bill_since(entries, billed, task_map):
+    """Bill each GitHub issue's increase since the last invoice.
+
+    entries: from entries_from_github (issue entries hold the issue's GitHub total).
+    billed: {issue key: total already billed} (invoice_calc.billed_before).
+    Returns (entries, totals, rows): entries with hours = total - billed (never below 0);
+    totals {issue key: GitHub total} to save with this invoice; rows
+    [(project, total, before, this_invoice)] for the printout. Projects that aren't issues,
+    or that task_map leaves out, are unchanged.
+    """
+    out, totals, rows = {}, {}, []
+    for project, entry in entries.items():
+        key = issue_key(project)
+        if key is None or task_for(project, task_map) is None or "meta" not in entry:
+            out[project] = entry
+            continue
+        total = entry["hours"]
+        before = float(billed.get(key, 0))
+        hours = max(0.0, round(total - before, 4))
+        out[project] = {**entry, "hours": hours}
+        totals[key] = total
+        rows.append((project, total, before, hours))
+    return out, totals, rows
+
+
+def seed_from_export(entries):
+    """{issue key: hours} from a merged export: what was billed before Pomodorify kept track."""
+    seed = {}
+    for project, entry in entries.items():
+        key = issue_key(project)
+        if key:
+            seed[key] = seed.get(key, 0) + float(entry["hours"])
+    return seed
+
+
 # --- network ---
 
 def github_token():

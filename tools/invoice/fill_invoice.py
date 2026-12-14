@@ -23,9 +23,10 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from invoice_calc import (build_invoice, default_due_date, format_money, merge_exports, month_bounds, record_invoice,
+from invoice_calc import (billed_before, build_invoice, default_due_date, format_money, merge_exports, month_bounds, record_invoice,
                           task_for, template_context)
-from github_source import DEFAULT_HOURS_FIELDS, entries_from_github, fetch_issue, github_token
+from github_source import (DEFAULT_HOURS_FIELDS, bill_since, entries_from_github, fetch_issue, github_token,
+                           seed_from_export)
 from sheet_output import sheet_tabs, sheet_total, write_json, write_xlsx
 
 HERE = Path(__file__).resolve().parent
@@ -50,7 +51,7 @@ def main(argv=None):
                     help="docx: fill the template; xlsx: a spreadsheet with Invoice and Narrative tabs "
                          "(Google Sheets opens it); json: the same tabs as JSON")
     ap.add_argument("--params", type=Path, default=HERE / "local" / "params.json")
-    ap.add_argument("--invoice-no", required=True)
+    ap.add_argument("--invoice-no", help="required, except with --seed-billed")
     ap.add_argument("--date", default=date.today().isoformat(), help="invoice date, YYYY-MM-DD (default today)")
     ap.add_argument("--period-start", help="YYYY-MM-DD (default: first day of the --date month)")
     ap.add_argument("--period-end", help="YYYY-MM-DD (default: last day of the --date month)")
@@ -61,8 +62,12 @@ def main(argv=None):
     ap.add_argument("--record", action="store_true", help="put this invoice in prior_invoices in the params file")
     ap.add_argument("--github", action="store_true",
                     help="take hours and the narrative fields from the GitHub issues; the files only list which issues")
+    ap.add_argument("--seed-billed", action="store_true",
+                    help="one time: record the hours in the files as already billed (params billed_hours), then stop")
     args = ap.parse_args(argv)
-    if args.format == "docx" and not args.template:
+    if not args.seed_billed and not args.invoice_no:
+        ap.error("--invoice-no is required")
+    if args.format == "docx" and not args.template and not args.seed_billed:
         ap.error("--template is needed for --format docx")
     month_start, month_end = month_bounds(args.date)
     period_start = args.period_start or month_start
@@ -73,7 +78,17 @@ def main(argv=None):
     for name, earlier in duplicates:
         print(f"warning: skipped {name}: same contents as {earlier}", file=sys.stderr)
 
+    if args.seed_billed:
+        seed = seed_from_export(entries)
+        args.params.write_text(json.dumps({**params, "billed_hours": seed}, indent=2) + "\n")
+        print(f"Recorded as already billed, in {args.params} (billed_hours):")
+        for key, hours in sorted(seed.items()):
+            print(f"  {hours:>7.2f} h  {key}")
+        return
+
     task_map = params.get("task_map", {})
+    label = f"Invoice {args.invoice_no}"
+    github_totals = None
     if args.github:
         token = github_token()
         if not token:
@@ -89,10 +104,17 @@ def main(argv=None):
         for project, source, local_hours, github_hours in sorted(report, key=lambda r: r[0].lower()):
             print(f"  {local_hours:>7.2f} → {github_hours:>7.2f} h  {project}  [{source}]")
 
-        print("note: GitHub hours are each issue's running total, not hours within the period (#32).")
+        before = billed_before(params, label)
+        if not before:
+            print("warning: no earlier invoice saved per-issue hours, so each issue's whole GitHub total is billed. "
+                  "Use --seed-billed with the export the last invoice was made from to set a starting point.",
+                  file=sys.stderr)
+        entries, github_totals, rows = bill_since(entries, before, task_map)
+        print("Since the last invoice (GitHub total − already billed = this invoice):")
+        for project, total, already, hours in sorted(rows, key=lambda r: r[0].lower()):
+            print(f"  {total:>7.2f} − {already:>7.2f} = {hours:>7.2f} h  {project}")
 
     round_up = args.round_up or bool(params.get("round_up"))
-    label = f"Invoice {args.invoice_no}"
     due = args.due or default_due_date(args.date, params.get("due_days", 30))
     out = args.out or HERE / "local" / f"invoice-{args.invoice_no}.{args.format}"
 
@@ -129,7 +151,7 @@ def main(argv=None):
     print(f"Wrote {out}")
 
     if args.record:
-        updated = record_invoice(params, label, args.date, total_due)
+        updated = record_invoice(params, label, args.date, total_due, github_totals)
         args.params.write_text(json.dumps(updated, indent=2) + "\n")
         print(f"Recorded {label} in {args.params}")
 

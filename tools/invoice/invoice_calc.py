@@ -218,10 +218,33 @@ def template_context(invoice, params, invoice_no, invoice_date, period_start, pe
     }
 
 
-def record_invoice(params, invoice_label, invoice_date, amount):
+def billed_before(params, invoice_label):
+    """{issue key: GitHub hours already billed} as of the invoice before this one.
+
+    Starts from params["billed_hours"] (a seed, see --seed-billed), then the github_hours of the
+    invoice that comes before `invoice_label` in prior_invoices: the one just before it if this
+    invoice was recorded already (a re-run), else the last one.
+    """
+    snapshot = dict(params.get("billed_hours", {}))
+    prior = params.get("prior_invoices", [])
+    labels = [p.get("label") for p in prior]
+    earlier = prior[:labels.index(invoice_label)] if invoice_label in labels else prior
+    for p in reversed(earlier):
+        if p.get("github_hours"):
+            snapshot.update(p["github_hours"])
+            break
+    return snapshot
+
+
+def record_invoice(params, invoice_label, invoice_date, amount, github_hours=None):
     """Return params with this invoice in prior_invoices: appended, or replacing an earlier
-    entry with the same label (re-running a corrected invoice) in its place."""
+    entry with the same label (re-running a corrected invoice) in its place.
+
+    github_hours ({issue key: total}) is saved with it, on top of what was billed before, so
+    the next invoice bills only the increase."""
     entry = {"date": invoice_date, "label": invoice_label, "amount": float(amount)}
+    if github_hours is not None:
+        entry["github_hours"] = {**billed_before(params, invoice_label), **github_hours}
     prior = params.get("prior_invoices", [])
     if any(p["label"] == invoice_label for p in prior):
         prior = [entry if p["label"] == invoice_label else p for p in prior]

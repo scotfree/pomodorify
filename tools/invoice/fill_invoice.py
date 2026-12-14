@@ -1,9 +1,12 @@
-"""Fill a docxtpl invoice template from one or more Pomodorify hours exports.
+"""Fill an invoice from one or more Pomodorify hours exports: a docxtpl Word template, or a
+spreadsheet (--format xlsx or json).
 
     tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py \
         --template tools/invoice/local/ncrp-template.docx \
-        --invoice-no 4 --period-start 2026-11-01 --period-end 2026-11-30 [--record] \
+        --invoice-no 4 [--period-start 2026-11-01 --period-end 2026-11-30] [--round-up] [--record] \
         hours-laptop.json hours-desktop.json
+
+The period defaults to the month of --date (today).
 
 The template is a .docx with Jinja tokens ({{ total_due }}, {%tr for l in lines %} rows…);
 the tokens it can use are listed in README.md. Hours from all files are summed per project;
@@ -20,16 +23,17 @@ import sys
 from datetime import date
 from pathlib import Path
 
-import jinja2
-from docxtpl import DocxTemplate
-
-from invoice_calc import build_invoice, default_due_date, format_money, merge_exports, record_invoice, task_for, template_context
+from invoice_calc import (build_invoice, default_due_date, format_money, merge_exports, month_bounds, record_invoice,
+                          task_for, template_context)
 from github_source import DEFAULT_HOURS_FIELDS, entries_from_github, fetch_issue, github_token
+from sheet_output import sheet_tabs, sheet_total, write_json, write_xlsx
 
 HERE = Path(__file__).resolve().parent
 
 
 def render(template_path, context, out_path):
+    import jinja2
+    from docxtpl import DocxTemplate  # only the Word output needs docxtpl
     # Strict: a misspelled token stops the run instead of rendering blank.
     # Autoescape: a task name with & or < must not break the document XML.
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=True)
@@ -41,18 +45,28 @@ def render(template_path, context, out_path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("hours", type=Path, nargs="+", help="task exports: {project: hours} or {project: {hours, description, issues, next}}; merged")
-    ap.add_argument("--template", type=Path, required=True, help="docxtpl .docx template")
+    ap.add_argument("--template", type=Path, help="docxtpl .docx template (for --format docx)")
+    ap.add_argument("--format", choices=["docx", "xlsx", "json"], default="docx",
+                    help="docx: fill the template; xlsx: a spreadsheet with Invoice and Narrative tabs "
+                         "(Google Sheets opens it); json: the same tabs as JSON")
     ap.add_argument("--params", type=Path, default=HERE / "local" / "params.json")
     ap.add_argument("--invoice-no", required=True)
     ap.add_argument("--date", default=date.today().isoformat(), help="invoice date, YYYY-MM-DD (default today)")
-    ap.add_argument("--period-start", required=True, help="YYYY-MM-DD")
-    ap.add_argument("--period-end", required=True, help="YYYY-MM-DD")
+    ap.add_argument("--period-start", help="YYYY-MM-DD (default: first day of the --date month)")
+    ap.add_argument("--period-end", help="YYYY-MM-DD (default: last day of the --date month)")
+    ap.add_argument("--round-up", action="store_true",
+                    help="bill each line in whole hours, rounded up (also params round_up: true)")
     ap.add_argument("--due", help="YYYY-MM-DD (default: date + params due_days)")
-    ap.add_argument("--out", type=Path, help="default local/invoice-<no>.docx")
+    ap.add_argument("--out", type=Path, help="default local/invoice-<no>.<format>")
     ap.add_argument("--record", action="store_true", help="put this invoice in prior_invoices in the params file")
     ap.add_argument("--github", action="store_true",
                     help="take hours and the narrative fields from the GitHub issues; the files only list which issues")
     args = ap.parse_args(argv)
+    if args.format == "docx" and not args.template:
+        ap.error("--template is needed for --format docx")
+    month_start, month_end = month_bounds(args.date)
+    period_start = args.period_start or month_start
+    period_end = args.period_end or month_end
 
     params = json.loads(args.params.read_text())
     entries, duplicates = merge_exports([(str(p), json.loads(p.read_text())) for p in args.hours])
@@ -75,34 +89,47 @@ def main(argv=None):
         for project, source, local_hours, github_hours in sorted(report, key=lambda r: r[0].lower()):
             print(f"  {local_hours:>7.2f} → {github_hours:>7.2f} h  {project}  [{source}]")
 
+        print("note: GitHub hours are each issue's running total, not hours within the period (#32).")
+
+    round_up = args.round_up or bool(params.get("round_up"))
     label = f"Invoice {args.invoice_no}"
     due = args.due or default_due_date(args.date, params.get("due_days", 30))
-    out = args.out or HERE / "local" / f"invoice-{args.invoice_no}.docx"
+    out = args.out or HERE / "local" / f"invoice-{args.invoice_no}.{args.format}"
 
-    invoice = build_invoice(entries, params, label, args.date)
+    invoice = build_invoice(entries, params, label, args.date, round_up)
     if not invoice.lines:
         sys.exit("No billable hours: the hours files are empty, or task_map matches none of their projects.")
 
-    context = template_context(invoice, params, args.invoice_no, args.date, args.period_start, args.period_end, due)
     out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        render(args.template, context, out)
-    except jinja2.TemplateError as e:
-        sys.exit(f"Template error in {args.template}: {e}")
+    if args.format == "docx":
+        import jinja2
+        context = template_context(invoice, params, args.invoice_no, args.date, period_start, period_end, due)
+        try:
+            render(args.template, context, out)
+        except jinja2.TemplateError as e:
+            sys.exit(f"Template error in {args.template}: {e}")
+        total_due = invoice.total_due
+    else:
+        tabs = sheet_tabs(entries, params, args.invoice_no, args.date, period_start, period_end, round_up)
+        (write_xlsx if args.format == "xlsx" else write_json)(tabs, out)
+        # One row per issue, each rounded on its own, so this can differ from the per-task lines below.
+        total_due = sheet_total(entries, params, round_up)
 
     print("Projects:")
     for project in sorted(entries, key=str.lower):
         task = task_for(project, task_map)
         where = "excluded (not in task_map)" if task is None else ("" if task == project else f"→ {task}")
         print(f"  {entries[project]['hours']:>7.2f} h  {project}  {where}".rstrip())
-    print("Invoice lines:")
-    for line in invoice.lines:
-        print(f"  {line.hours:>7.2f} h  {line.task}  {format_money(line.total)}")
-    print(f"Total due {format_money(invoice.total_due)}, remaining budget {format_money(invoice.remaining)}")
+    if args.format == "docx":
+        print("Invoice lines:")
+        for line in invoice.lines:
+            print(f"  {line.hours:>7.2f} h  {line.task}  {format_money(line.total)}")
+    print(f"Period {period_start} to {period_end}{', hours rounded up' if round_up else ''}")
+    print(f"Total due {format_money(total_due)}" + (f", remaining budget {format_money(invoice.remaining)}" if args.format == "docx" else ""))
     print(f"Wrote {out}")
 
     if args.record:
-        updated = record_invoice(params, label, args.date, invoice.total_due)
+        updated = record_invoice(params, label, args.date, total_due)
         args.params.write_text(json.dumps(updated, indent=2) + "\n")
         print(f"Recorded {label} in {args.params}")
 

@@ -7,7 +7,7 @@ before multiplying, so every printed line multiplies out exactly.
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 
 CENT = Decimal("0.01")
 
@@ -19,6 +19,21 @@ def to_decimal(value):
 
 def round2(value):
     return to_decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def bill_hours(value, round_up=False):
+    """Hours as billed: to 2 decimals, or with round_up the next whole hour (1.2 -> 1, 0 stays 0)."""
+    if round_up:
+        return to_decimal(value).to_integral_value(rounding=ROUND_CEILING).quantize(CENT)
+    return round2(value)
+
+
+def month_bounds(day):
+    """(first, last) day of the month of the ISO date `day`, as ISO strings."""
+    d = date.fromisoformat(day)
+    first = d.replace(day=1)
+    next_first = (first + timedelta(days=32)).replace(day=1)
+    return first.isoformat(), (next_first - timedelta(days=1)).isoformat()
 
 
 @dataclass
@@ -125,14 +140,14 @@ def group_by_task(entries, task_map):
     return by_task, skipped
 
 
-def build_invoice(entries, params, invoice_label, invoice_date):
+def build_invoice(entries, params, invoice_label, invoice_date, round_up=False):
     rate = to_decimal(params["rate"])
     by_task, skipped = group_by_task(entries, params.get("task_map", {}))
 
     lines = []
     for task in sorted(by_task, key=str.lower):
         entry = by_task[task]
-        h = round2(entry["hours"])
+        h = bill_hours(entry["hours"], round_up)
         if h <= 0:
             continue
         total = (h * rate).quantize(CENT, rounding=ROUND_HALF_UP)

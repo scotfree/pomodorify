@@ -7,6 +7,7 @@ nothing here is deployed.
 
 - `fill_invoice.py`: the CLI (needs docxtpl, in the venv).
 - `github_source.py`: with `--github`, builds the task entries from the GitHub issues (below).
+- `sheet_output.py`: the spreadsheet output (`--format xlsx` or `json`), below.
 - `invoice_calc.py`: the arithmetic (merging exports, line items, totals, budget ledger) and the template
   context. Plain Python, so `tests/test_invoice.py` runs without the venv.
 - `params.example.json`: the shape of the reusable params file, with dummy values.
@@ -19,7 +20,7 @@ nothing here is deployed.
 
 ```bash
 cd tools/invoice
-python3 -m venv .venv && .venv/bin/pip install docxtpl
+python3 -m venv .venv && .venv/bin/pip install docxtpl openpyxl
 mkdir -p local && cp params.example.json local/params.json   # then edit it
 ```
 
@@ -55,9 +56,28 @@ tools/invoice/.venv/bin/python tools/invoice/fill_invoice.py \
 - Hours from all the files are summed per project. A file with exactly the same contents as an earlier one is
   skipped with a warning (Spotless and the track app share one store, so exporting from both in the same
   browser gives the same data twice).
-- `--date` defaults to today, `--due` to date + `due_days`, `--out` to `local/invoice-<no>.docx`.
+- `--date` defaults to today, `--due` to date + `due_days`, `--out` to `local/invoice-<no>.<format>`.
+- `--period-start` / `--period-end` default to the first and last day of the `--date` month.
+- `--round-up` (or `"round_up": true` in params) bills each line in whole hours, rounded up: 1.2 h is billed as 2.
 - `--record` writes this invoice into `prior_invoices` in the params file, so the next invoice's ledger includes
   it. Re-running an invoice number replaces that entry instead of adding a second one.
+
+## Spreadsheet output (`--format xlsx` / `json`)
+
+Instead of filling a Word template, write the invoice as a spreadsheet with two tabs (`sheet_output.py`):
+
+- **Invoice**: invoice number, date, period and project at the top, then one row per billed issue (or task
+  title): Date (the period end) | Deliverable | Task | Milestone | Hours | Rate | Amount, and a Total row.
+  Deliverable is the issue's Epic (its nearest parent of type Epic) and Milestone the issue's milestone, both
+  linked; Task links to the issue (under its `task_map` name, if it has one). Amount and the totals are
+  formulas. Deliverable and Milestone need `--github`.
+- **Narrative**: Task | Work performed | Issues encountered | Next steps, from the same fields as the Word
+  template's progress report.
+
+`xlsx` opens in Google Sheets as is (upload it to Drive, or File → Import). `json` is the same rows, for
+creating a native Google Sheet with another tool. Rows are per issue, each rounded on its own, so with
+`--round-up` the total can be a little higher than the Word invoice's per-task lines; `--record` saves the
+sheet's total.
 
 ## Hours and narrative from GitHub (`--github`)
 

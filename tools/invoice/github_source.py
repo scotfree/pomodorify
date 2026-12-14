@@ -39,10 +39,13 @@ SESSION_MARKER = "pomodorify-session:"
 RELATED = """number title state url repository { nameWithOwner }
     issueType { name } labels(first: 20) { nodes { name } }"""
 
+PARENT = "number title url repository { nameWithOwner } issueType { name }"
+
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       number title body url
+      milestone { title url }
       repository { nameWithOwner owner { __typename login
         ... on Organization { issueFields(first: 50) { nodes { ... on IssueFieldNumber { id name } } } } } }
       issueFieldValues(first: 50) { nodes { ... on IssueFieldNumberValue { value field { ... on IssueFieldNumber { id name } } } } }
@@ -50,16 +53,16 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
         project { title fields(first: 50) { nodes { ... on ProjectV2Field { id name dataType } } } }
         fieldValues(first: 50) { nodes { ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2Field { id name } } } } } } }
       comments(first: 100) { nodes { body } }
-      parent { number title repository { nameWithOwner }
-        parent { number title repository { nameWithOwner }
-          parent { number title repository { nameWithOwner }
-            parent { number title repository { nameWithOwner } } } } }
+      parent { %s
+        parent { %s
+          parent { %s
+            parent { %s } } } }
       subIssues(first: 50) { nodes { %s } }
       timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes {
         ... on CrossReferencedEvent { source { ... on Issue { %s } } } } }
     }
   }
-}""" % (RELATED, RELATED)
+}""" % ((PARENT,) * 4 + (RELATED, RELATED))
 
 
 def parse_issue_ref(key):
@@ -164,14 +167,38 @@ def parent_chain(issue):
     return "; ".join(out)
 
 
+def epic_of(issue):
+    """The nearest parent (or grandparent…) whose issue type is Epic: {title, url}, or None."""
+    node = issue.get("parent")
+    while node:
+        if _same((node.get("issueType") or {}).get("name") or "", "epic"):
+            return {"title": node.get("title", ""), "url": node.get("url", "")}
+        node = node.get("parent")
+    return None
+
+
+def meta_from(issue):
+    """What the spreadsheet rows need beyond the entry: links, Epic and milestone."""
+    milestone = issue.get("milestone") or None
+    return {
+        "number": issue.get("number"),
+        "title": issue.get("title", ""),
+        "url": issue.get("url", ""),
+        "epic": epic_of(issue),
+        "milestone": {"title": milestone.get("title", ""), "url": milestone.get("url", "")} if milestone else None,
+    }
+
+
 def entry_from_issue(issue, field_names=DEFAULT_HOURS_FIELDS):
-    """A task entry ({hours, description, issues, next}) plus where the hours came from."""
+    """A task entry ({hours, description, issues, next, meta}) plus where the hours came from.
+    `meta` (links, Epic, milestone) is for the spreadsheet; merging entries drops it."""
     hours, where = hours_from(issue, field_names)
     entry = {
         "hours": hours,
         "description": description_from(issue) or issue.get("title", ""),
         "issues": related_bugs(issue),
         "next": parent_chain(issue) or DEFAULT_NEXT,
+        "meta": meta_from(issue),
     }
     return entry, where
 

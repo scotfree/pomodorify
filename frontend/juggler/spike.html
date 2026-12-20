@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Juggler GitHub test</title>
+<style>
+    :root { --fg: #e6e6fa; --bg: #1b1b2a; --dim: #9a9ab8; --ok: #8fd694; --bad: #f08a8a; --panel: rgba(255,255,255,0.06); }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1 { font-size: 1.3rem; margin: 0 0 4px; }
+    p { margin: 6px 0; color: var(--dim); }
+    section { background: var(--panel); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+    label { display: block; margin: 10px 0 2px; font-size: 0.85rem; color: var(--dim); }
+    input { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid #44445a; background: #10101a; color: var(--fg); font: inherit; }
+    button { margin: 10px 8px 0 0; padding: 8px 16px; border: 0; border-radius: 6px; background: var(--fg); color: var(--bg); font-weight: 600; letter-spacing: 0.04em; cursor: pointer; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--dim); }
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 6px 4px; border-top: 1px solid #33334a; vertical-align: top; }
+    td.r { width: 4.5em; font-weight: 600; }
+    .pass { color: var(--ok); } .fail { color: var(--bad); } .skip { color: var(--dim); }
+    pre { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; color: var(--dim); max-height: 340px; overflow: auto; margin: 0; }
+</style>
+</head>
+<body>
+<main>
+    <h1>Juggler GitHub test</h1>
+    <p>Throwaway. Checks the GitHub assumptions in DESIGN_JUGGLER.md, then cleans up. Nothing is sent anywhere but api.github.com.</p>
+
+    <section>
+        <label for="token">GitHub token (classic PAT)</label>
+        <input id="token" type="password" autocomplete="off" placeholder="Taken from the track app's settings if saved there">
+        <label for="repo">Repo to create one test issue in (owner/name). Use a private one you own, e.g. a Life repo.</label>
+        <input id="repo" placeholder="scotfree/life">
+        <label for="org-issue">An existing org issue (URL), to add to your personal project and then remove. The issue itself isn't changed.</label>
+        <input id="org-issue" placeholder="https://github.com/Salmon-Creek-Systems/…/issues/123">
+        <label for="org-project">Optional: an org project to time loading (URL)</label>
+        <input id="org-project" placeholder="https://github.com/orgs/Salmon-Creek-Systems/projects/4">
+        <button id="run">RUN</button>
+        <button id="cleanup" class="quiet" disabled>CLEAN UP</button>
+        <button id="copy" class="quiet" disabled>COPY RESULTS</button>
+        <p>RUN creates a personal project "Juggler test (delete me)" and one issue in the repo above. CLEAN UP closes that issue as not planned and deletes the project. GitHub won't let a token delete an issue, so the closed issue stays.</p>
+    </section>
+
+    <section>
+        <table id="results"><tbody></tbody></table>
+    </section>
+
+    <section>
+        <pre id="log"></pre>
+    </section>
+</main>
+
+<script type="module">
+import { createGithubSettings } from '../track/github/settings.js';
+
+const $ = id => document.getElementById(id);
+const settings = createGithubSettings();
+const TEST_TITLE = 'Juggler test (delete me)';
+const remembered = (() => { try { return JSON.parse(localStorage.getItem('juggler_spike_inputs')) || {}; } catch { return {}; } })();
+for (const id of ['repo', 'org-issue', 'org-project']) $(id).value = remembered[id] || '';
+
+const logLines = [];
+const results = [];
+function log(...parts) {
+    logLines.push(parts.map(p => typeof p === 'string' ? p : JSON.stringify(p, null, 1)).join(' '));
+    $('log').textContent = logLines.join('\n');
+}
+function result(question, status, detail = '') {
+    results.push({ question, status, detail });
+    const row = document.createElement('tr');
+    row.innerHTML = `<td class="r ${status}">${status.toUpperCase()}</td><td></td>`;
+    row.lastChild.textContent = detail ? `${question}: ${detail}` : question;
+    $('results').tBodies[0].append(row);
+}
+
+const token = () => $('token').value.trim() || settings.getToken();
+
+async function gql(query, variables = {}) {
+    const started = performance.now();
+    const response = await fetch('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, variables }),
+    });
+    const ms = Math.round(performance.now() - started);
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || json.errors?.length) {
+        const message = json.errors?.map(e => e.message).join('; ') || `HTTP ${response.status}`;
+        throw new Error(message);
+    }
+    return { data: json.data, ms };
+}
+
+const FIELDS = `fields(first: 50) { nodes {
+    ... on ProjectV2FieldCommon { id name dataType }
+    ... on ProjectV2SingleSelectField { options { id name } } } }`;
+const ITEM = `id type
+    content { ... on DraftIssue { title } ... on Issue { number title url repository { nameWithOwner } } }
+    fieldValues(first: 20) { nodes {
+        ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
+        ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { name } } } } }`;
+
+function plan(item) {
+    const out = {};
+    for (const v of item.fieldValues.nodes) {
+        if (v?.field?.name === 'When') out.when = v.name;
+        if (v?.field?.name === 'Deadline') out.deadline = v.date;
+    }
+    return out;
+}
+
+const state = {};
+const today = new Date();
+const deadline = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7).toISOString().slice(0, 10);
+
+async function step(question, fn) {
+    try {
+        const detail = await fn();
+        result(question, 'pass', detail || '');
+        return true;
+    } catch (error) {
+        if (error.skip) result(question, 'skip', error.message);
+        else { result(question, 'fail', error.message); log(`✗ ${question}:`, error.message); }
+        return false;
+    }
+}
+const skip = message => Object.assign(new Error(message), { skip: true });
+
+async function setField(itemId, fieldId, value) {
+    await gql(`mutation($p: ID!, $i: ID!, $f: ID!, $v: ProjectV2FieldValue!) {
+        updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f, value: $v }) { projectV2Item { id } } }`,
+        { p: state.project.id, i: itemId, f: fieldId, v: value });
+}
+async function readItem(itemId) {
+    const { data } = await gql(`query($id: ID!) { node(id: $id) { ... on ProjectV2Item { ${ITEM} } } }`, { id: itemId });
+    return data.node;
+}
+
+async function run() {
+    $('run').disabled = true;
+    results.length = 0; logLines.length = 0;
+    $('results').tBodies[0].replaceChildren(); $('log').textContent = '';
+    localStorage.setItem('juggler_spike_inputs', JSON.stringify(
+        Object.fromEntries(['repo', 'org-issue', 'org-project'].map(id => [id, $(id).value.trim()]))));
+
+    if (!token()) { result('Token', 'fail', 'none pasted and none saved in the track app'); $('run').disabled = false; return; }
+
+    await step('Token scopes include repo, project, read:org', async () => {
+        const response = await fetch('https://api.github.com/user', { headers: { Authorization: `Bearer ${token()}` } });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const user = await response.json();
+        state.login = user.login;
+        const scopes = (response.headers.get('X-OAuth-Scopes') || '').split(',').map(s => s.trim()).filter(Boolean);
+        log('login:', user.login, '· scopes:', scopes.join(', ') || '(none reported: fine-grained token?)');
+        const missing = ['repo', 'project', 'read:org'].filter(s => !scopes.includes(s) && !(s === 'read:org' && scopes.includes('admin:org')));
+        if (missing.length) throw new Error(`missing ${missing.join(', ')} (have: ${scopes.join(', ') || 'none'})`);
+        return user.login;
+    });
+
+    const haveProject = await step('Create a personal project', async () => {
+        const { data } = await gql(`query($q: String!) { viewer { id projectsV2(first: 20, query: $q) { nodes { id number title url ${FIELDS} } } } }`, { q: TEST_TITLE });
+        state.viewerId = data.viewer.id;
+        let project = data.viewer.projectsV2.nodes.find(p => p.title === TEST_TITLE);
+        if (!project) {
+            const created = await gql(`mutation($o: ID!, $t: String!) { createProjectV2(input: { ownerId: $o, title: $t }) { projectV2 { id number title url ${FIELDS} } } }`,
+                { o: state.viewerId, t: TEST_TITLE });
+            project = created.data.createProjectV2.projectV2;
+        }
+        state.project = project;
+        $('cleanup').disabled = false;
+        log('project:', project.url);
+        return `#${project.number}`;
+    });
+    if (!haveProject) return finish();
+
+    const haveFields = await step('Add When (Next / Someday) and Deadline fields', async () => {
+        const find = name => state.project.fields.nodes.find(f => f?.name === name);
+        let when = find('When');
+        if (!when) {
+            const { data } = await gql(`mutation($p: ID!) { createProjectV2Field(input: { projectId: $p, dataType: SINGLE_SELECT, name: "When",
+                singleSelectOptions: [{ name: "Next", color: GREEN, description: "" }, { name: "Someday", color: GRAY, description: "" }] }) {
+                projectV2Field { ... on ProjectV2SingleSelectField { id name options { id name } } } } }`, { p: state.project.id });
+            when = data.createProjectV2Field.projectV2Field;
+        }
+        let due = find('Deadline');
+        if (!due) {
+            const { data } = await gql(`mutation($p: ID!) { createProjectV2Field(input: { projectId: $p, dataType: DATE, name: "Deadline" }) {
+                projectV2Field { ... on ProjectV2Field { id name } } } }`, { p: state.project.id });
+            due = data.createProjectV2Field.projectV2Field;
+        }
+        state.when = when; state.deadline = due;
+        state.option = Object.fromEntries(when.options.map(o => [o.name, o.id]));
+        return `options: ${when.options.map(o => o.name).join(', ')}`;
+    });
+
+    const haveDraft = await step('Create a draft item (Inbox)', async () => {
+        const { data, ms } = await gql(`mutation($p: ID!) { addProjectV2DraftIssue(input: { projectId: $p, title: "Juggler test draft", body: "Created by the Juggler test page." }) {
+            projectItem { id } } }`, { p: state.project.id });
+        state.draftItem = data.addProjectV2DraftIssue.projectItem.id;
+        return `${ms} ms`;
+    });
+
+    if (haveDraft && haveFields) {
+        await step('Set When = Next and a Deadline on the draft', async () => {
+            await setField(state.draftItem, state.when.id, { singleSelectOptionId: state.option.Next });
+            await setField(state.draftItem, state.deadline.id, { date: deadline });
+            const got = plan(await readItem(state.draftItem));
+            if (got.when !== 'Next' || got.deadline !== deadline) throw new Error(`read back ${JSON.stringify(got)}`);
+            return `read back When=${got.when}, Deadline=${got.deadline}`;
+        });
+    }
+
+    if (haveDraft) {
+        await step('Convert the draft into an issue (triage), keeping its fields', async () => {
+            const [owner, name] = $('repo').value.trim().split('/');
+            if (!owner || !name) throw skip('no repo given');
+            const { data: r } = await gql(`query($o: String!, $n: String!) { repository(owner: $o, name: $n) { id isPrivate } }`, { o: owner, n: name });
+            const { data } = await gql(`mutation($i: ID!, $r: ID!) { convertProjectV2DraftIssueItemToIssue(input: { itemId: $i, repositoryId: $r }) {
+                item { id content { ... on Issue { id number url } } } } }`, { i: state.draftItem, r: r.repository.id });
+            const item = data.convertProjectV2DraftIssueItemToIssue.item;
+            state.issue = item.content;
+            log('created issue:', item.content.url, r.repository.isPrivate ? '(private repo)' : '(PUBLIC repo)');
+            const got = plan(await readItem(item.id));
+            const kept = haveFields ? (got.when === 'Next' && got.deadline === deadline ? 'fields kept' : `fields after: ${JSON.stringify(got)}`) : '';
+            return `${owner}/${name}#${item.content.number}${kept ? ' · ' + kept : ''}`;
+        });
+    }
+
+    await step('Add an org issue to the personal project and set When on it', async () => {
+        const url = $('org-issue').value.trim();
+        if (!url) throw skip('no org issue given');
+        const { data } = await gql(`query($u: URI!) { resource(url: $u) { ... on Issue { id number title repository { nameWithOwner owner { __typename login } } } } }`, { u: url });
+        const issue = data.resource;
+        if (!issue?.id) throw new Error('not an issue, or not visible to this token');
+        if (issue.repository.owner.login.toLowerCase() === (state.login || '').toLowerCase()) throw skip('that issue is yours, not an org\'s');
+        const added = await gql(`mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: { projectId: $p, contentId: $c }) { item { id } } }`,
+            { p: state.project.id, c: issue.id });
+        state.orgItem = added.data.addProjectV2ItemById.item.id;
+        if (haveFields) {
+            await setField(state.orgItem, state.when.id, { singleSelectOptionId: state.option.Someday });
+            const got = plan(await readItem(state.orgItem));
+            if (got.when !== 'Someday') throw new Error(`added, but When read back ${JSON.stringify(got)}`);
+        }
+        return `${issue.repository.nameWithOwner}#${issue.number} added${haveFields ? ', When=Someday' : ''}`;
+    });
+
+    await step('Load the personal project with fields (time)', async () => {
+        const { data, ms } = await gql(`query($id: ID!) { node(id: $id) { ... on ProjectV2 { items(first: 100) { totalCount nodes { ${ITEM} } } } } }`, { id: state.project.id });
+        const items = data.node.items;
+        log('personal project items:', items.nodes.map(i => ({ type: i.type, ...plan(i), title: i.content?.title })));
+        return `${items.totalCount} items in ${ms} ms`;
+    });
+
+    await step('Load an org project, first 100 items (time)', async () => {
+        const m = $('org-project').value.trim().match(/github\.com\/orgs\/([^/]+)\/projects\/(\d+)/);
+        if (!m) throw skip('no org project given');
+        const { data, ms } = await gql(`query($o: String!, $n: Int!) { organization(login: $o) { projectV2(number: $n) { title items(first: 100) { totalCount nodes { ${ITEM} } } } } }`,
+            { o: m[1], n: Number(m[2]) });
+        const p = data.organization.projectV2;
+        return `${p.title}: ${p.items.nodes.length} of ${p.items.totalCount} items in ${ms} ms`;
+    });
+
+    finish();
+}
+
+function finish() {
+    $('run').disabled = false;
+    $('copy').disabled = false;
+    log('done.');
+}
+
+async function cleanup() {
+    $('cleanup').disabled = true;
+    try {
+        if (!state.project) {
+            const { data } = await gql(`query($q: String!) { viewer { projectsV2(first: 20, query: $q) { nodes { id title } } } }`, { q: TEST_TITLE });
+            state.project = data.viewer.projectsV2.nodes.find(p => p.title === TEST_TITLE);
+        }
+        if (state.issue) {
+            await gql(`mutation($i: ID!) { closeIssue(input: { issueId: $i, stateReason: NOT_PLANNED }) { issue { number } } }`, { i: state.issue.id });
+            log('closed test issue', state.issue.url);
+        }
+        if (state.project) {
+            await gql(`mutation($p: ID!) { deleteProjectV2(input: { projectId: $p }) { projectV2 { id } } }`, { p: state.project.id });
+            log('deleted project', TEST_TITLE);
+            state.project = null;
+        } else log('no test project found');
+    } catch (error) {
+        log('cleanup failed:', error.message);
+        $('cleanup').disabled = false;
+    }
+}
+
+function copyResults() {
+    const text = results.map(r => `${r.status.toUpperCase()}  ${r.question}${r.detail ? ': ' + r.detail : ''}`).join('\n') + '\n\n' + logLines.join('\n');
+    navigator.clipboard.writeText(text).then(() => log('copied.'), () => log('copy failed: select the text above instead.'));
+}
+
+$('run').addEventListener('click', run);
+$('cleanup').addEventListener('click', cleanup);
+$('copy').addEventListener('click', copyResults);
+if (settings.getToken()) $('token').placeholder = 'Using the token saved in the track app';
+</script>
+</body>
+</html>

@@ -12,6 +12,8 @@ Pomodorify is a pure client-side static web app. No build step, no package manag
 
 - **Help page** (`/help/index.html`, `frontend/help/`): one page for both Spotless and the track app (the general idea, then short illustrated steps for the core tasks). Every panel in both apps has a small `?` (`.help-link`, top right) that opens it in a new tab at the matching section (`#start`, `#task`, `#create`, `#spotify`, `#github`); the track login screen links to `#spotify`. Neither app imports anything from it. Screenshots are JPEGs captured from the real pages with stubbed services: re-run `tools/help-screenshots.cjs` after UI changes.
 
+- **Juggler** (planned, `frontend/juggler/`): a to-do app with GitHub issues as the source of truth, sharing the taxonomy space → project → epic → to-do. Only a design (`DESIGN_JUGGLER.md`), a throwaway GitHub test page (`frontend/juggler/spike.html`) and an art folder exist so far. Start from `HANDOFF_JUGGLER.md`.
+
 - **Invoice tool** (`tools/invoice/`, never deployed): a Python CLI that fills a .docx invoice template (docxtpl / Jinja tokens) from task JSON files and a per-project params file. See `tools/invoice/README.md`. Its venv (`tools/invoice/.venv`, docxtpl) and `tools/invoice/local/` (real templates, params with tax ID and client details, filled invoices) are gitignored: **the repo is public, so nothing client-specific is ever committed.**
 
 Deployed at `https://pomodorifi.es`.

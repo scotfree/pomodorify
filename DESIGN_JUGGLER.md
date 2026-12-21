@@ -165,16 +165,32 @@ screen, with Spotify and YouTube sessions under Start.
 v1 uses a pasted classic PAT, as now, with `repo`, `project` and `read:org` scopes. A
 real "Log in with GitHub" needs a token exchange, so it waits for the `/api/*` Lambda.
 
-## To verify first
+## Verified (2026-12-21)
 
-None of this has been tried against GitHub yet. A throwaway test page should check:
+The test page (`frontend/juggler/spike.html`) passed every check against real GitHub
+with Scot's classic PAT (`repo`, `project`, `read:org`):
 
-1. Can a **user-owned** project hold issues from an **org's** repos (Salmon-Creek-Systems)?
-   If not, the fallback is one My plan per owner, or personal state kept in the settings
-   repo.
-2. Can a classic PAT create draft items, convert them to issues, and set the When and
-   Deadline fields?
-3. How fast is loading Next across spaces? This decides how much to cache.
+1. A **user-owned** project can hold an **org** issue
+   (Salmon-Creek-Systems/stewardship_atlas#129), and its When field can be set. So one
+   "My plan" for every space works.
+2. A classic PAT can create a personal project, add the When (single select) and
+   Deadline (date) fields, create draft items, set their fields, and convert a draft
+   into an issue. **The fields carry over** when a draft is converted.
+3. Timing: a draft is created in about 0.4–0.5 s. Loading My plan (3 items, with field
+   values) takes about 0.4 s. An org project's first 100 items take about 1.2 s
+   (Stewardship Atlas has 184).
+
+What this means for the build:
+
+- **The project's item list lags behind writes.** Straight after a draft was created
+  and read back by id, listing the project's items returned 0. On the next run it was
+  there. So Juggler shows its own writes from the local cache and never relies on an
+  immediate re-list.
+- **Next loads from My plan only**, which is small and fast. Org project lists are slower
+  (and paged at 100), so project views load on demand and are cached.
+- An expired token returns 401 on everything. The apps should say "GitHub token expired
+  or invalid" plainly instead of a bare HTTP error. Scot's first test runs were lost to
+  this.
 
 ## Options left open
 

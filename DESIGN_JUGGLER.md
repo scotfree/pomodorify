@@ -1,7 +1,10 @@
 # Juggler — Design
 
-Status: prototype built 2026-12-20 in `frontend/juggler/`. The GitHub assumptions are checked
-(see Verified). What isn't built yet is under Not in the prototype.
+Status: prototype built 2026-12-20 in `frontend/juggler/`, live at
+`https://pomodorifi.es/juggler/index.html`, with its track page at
+`https://pomodorifi.es/juggler/track/index.html`. The GitHub assumptions are checked (see Verified).
+Diagrams of how it's used are under Routes through the interface. What isn't built yet is under
+Found in use and Not in the prototype.
 
 ## Goal
 
@@ -40,7 +43,8 @@ Rules:
 - **A to-do has one home and any number of tags.** Its home is a project or an epic.
   Tags are cross-cutting (`waiting`, `errand`, `bug`) and never stand in for projects.
 - **Repos are an implementation detail.** Each project has a default repo for new
-  to-dos, and you can override it per to-do. The UI shows the repo only on request.
+  to-dos. Only the track page's new-issue form can override it so far. Lists show the project, not the
+  repo, if the project is in Settings.
 - **Done means closed.** Closed issues are the logbook, so Juggler doesn't build one.
 
 ## Source of truth: GitHub
@@ -82,16 +86,18 @@ GitHub, and Juggler finds it by that title.
 ### Only what you pull in
 
 Being in My plan is what makes an issue a to-do. Existing GitHub issues are not in Juggler
-until they're pulled in, which happens in two ways:
+until they're pulled in, which happens in three ways:
 
 - **From GitHub:** pick a project or repo, then an issue (the same type-to-filter dropdowns as
   Pomodorify), or paste an issue link. When starts at Someday, or the issue's deadline, and can be changed.
 - **Automatically, when it's timed in Pomodorify.** It goes to Someday.
+- **From Juggler's own track page**, when it's timed or created there. A new issue gets the When
+  chosen in its form.
 
-In both cases, an issue that already has a deadline keeps it: a Deadline, Due, Due date,
+An existing issue with a deadline starts with that as its When: a Deadline, Due, Due date,
 Target date or End date field, else its milestone's due date.
 
-Pomodorify's apps weren't changed for this. Juggler reads their local totals
+The original Pomodorify apps weren't changed for this. Juggler reads their local totals
 (`pomodorify_hours`, keyed `owner/repo#12 Title`), so it only sees sessions run in the same
 browser. Removing an issue from Juggler sticks until it's worked on again.
 
@@ -102,7 +108,7 @@ browser. Removing an issue from Juggler sticks until it's worked on again.
 | **Inbox** | Captured, not yet sorted. The draft items in My plan. |
 | **Next** | Everything with When = `next`, plus dated to-dos due within `windowDays` (a setting, default 7), in your own order. A date decides when an item joins Next, not where it ranks. Items stay until they're done, as in Things. Dates further out are listed below by date, under Upcoming. |
 | **Someday** | Parked (When = `someday`). |
-| **Space / Project / Epic** | Every to-do in Juggler under it, grouped by epic. |
+| **Projects** | Every issue in Juggler, by space, then project, then epic. Issues from projects or repos that aren't in Settings are under Other. Drafts aren't here, as they have no project. |
 | **Now** | Not a list. The to-do whose timer is running, pinned at the top. |
 
 Next, Someday and Inbox are sorted by dragging (or with the arrow keys on the handle). The order is
@@ -115,10 +121,12 @@ in Next before it has a project.
 ## Descriptions and due dates
 
 A new to-do can have a description. It's the draft's body on GitHub, and becomes the issue's
-description. If When is a date, the new issue also gets it as a due date: in the org's Target date
+description. Until then it can be edited in the to-do popup, and saves when the popup closes. If When is a date, the new issue also gets it as a due date: in the org's Target date
 issue field (or another field named like a deadline), or, where there's none (personal repos), as
 a last line in the description, `Due: 2027-01-15`. `next` and `someday` stay in My plan. This
-happens once, when the issue is created: changing When later doesn't change the issue.
+happens once, when the issue is created: changing When later doesn't change the issue. If only the
+due date fails, the issue is kept and Juggler says the date is missing. The track page's new-issue form
+works the same way.
 
 ## Inbox and triage
 
@@ -136,10 +144,157 @@ triage.
 
 | From | How |
 |---|---|
-| Juggler | A quick-entry key (`n`). One line: a title, optionally `#project` and `!when` (`!next`, `!someday`, `!fri`, `!3d`, `!2w`, `!1/15`, `!jan15`). A small When button does the same: it shows the current value and opens a menu with the others. It starts at Someday, so When is never empty. With a `#project`, the to-do becomes an issue right away. A `#word` that fits several projects goes to the Inbox instead of guessing. |
+| Juggler | A quick-entry key (`n`). A title, optionally `#project` and `!when` (`!next`, `!someday`, `!fri`, `!3d`, `!2w`, `!1/15`, `!jan15`). A small When button does the same: it shows the current value and opens a menu with the others. It starts at Someday, so When is never empty. With a `#project`, the to-do becomes an issue right away. A `#word` that fits several projects goes to the Inbox instead of guessing. A description box appears once there's a title. |
 | iPhone / Mac share sheet | An Apple Shortcut that creates the same draft through the GitHub API. It works for selected text, links and shared emails. iOS Safari has no web share target, so Shortcuts is the practical route, and needs no native app. |
 | Web pages | A bookmarklet for the selection and page link. |
 | Email, forwarded | Needs a server piece: a Lambda on `/api/*` behind the same CloudFront distribution (already the plan for server-side features). Later. Until then, the Shortcut on a shared email. |
+
+## Routes through the interface
+
+How it works today, including the parts that turned out to be confusing (see Found in use).
+Words in capitals are buttons.
+
+### The screens
+
+```mermaid
+flowchart TD
+    open(["Open Juggler"]) --> token{"GitHub token?"}
+    token -- no --> paste["Paste a token"] --> plan
+    token -- yes --> plan{"My plan exists?"}
+    plan -- no --> create["CREATE IT"] --> home
+    plan -- yes --> home["Home: quick entry and the lists<br>Next, Inbox, Someday, Projects"]
+    home -- "click a title" --> item["To-do popup"]
+    home -- "FROM GITHUB" --> pull["From GitHub popup"]
+    home -- "SETTINGS" --> settings["Settings popup: spaces, projects,<br>days ahead, token"]
+    home -- "▶ on a row" --> now["Now panel: running timer"]
+    item -- "START" --> now
+    track(["Track page, its own URL"]) -. "issues timed or created there" .-> home
+```
+
+### Creating a to-do
+
+All at once, if the title names a project with `#`. Otherwise it waits in the Inbox.
+
+```mermaid
+flowchart TD
+    title["Type a title<br>(the n key jumps here)"] --> extra["Optional: a description,<br>When by button or !fri"]
+    extra --> add["ADD"]
+    add --> tag{"#project in the title?"}
+    tag -- "none, or it fits several" --> inbox["Inbox: a private draft"]
+    tag -- "yes, but no repo in Settings" --> inbox
+    tag -- "yes" --> issue["Issue in the project's repo,<br>with description and due date"]
+    issue -. "GitHub refuses" .-> inbox
+    inbox --> popup["Click its title: to-do popup"]
+    popup --> choose["Edit the description,<br>choose a project, maybe an epic"]
+    choose --> make["MAKE IT AN ISSUE"] --> issue
+    popup -- "Esc or click outside" --> saved["Description and When are saved.<br>A chosen project is not."]
+    saved --> inbox
+```
+
+Space is never asked for: it follows from the project. A line under the title says where ADD will
+put the to-do. An epic can only be chosen in the popup, not in quick entry.
+
+### Pulling in an issue from GitHub
+
+```mermaid
+flowchart TD
+    from["FROM GITHUB"] --> how{"Find the issue"}
+    how --> pick["Choose a project or repo,<br>then an issue"]
+    how --> link["Paste an issue link"]
+    pick --> check{"Open, and not<br>already in Juggler?"}
+    link --> check
+    check -- no --> why["A note says why, or the<br>issue is greyed out"]
+    why --> how
+    check -- yes --> when["When starts at the issue's deadline,<br>else Someday. Change it if needed."]
+    when --> add["ADD"] --> list["In the list its When says"]
+    add -- "the popup stays open" --> how
+    timed(["Timed in the original track app<br>or Spotless, same browser"]) -- "on the next load" --> auto["Added by itself:<br>its deadline, else Someday"]
+    auto --> list
+```
+
+### Reclassifying
+
+When decides the list, and can be changed at any time in the to-do popup:
+
+```mermaid
+flowchart LR
+    popup["To-do popup:<br>When button"] --> value{"When"}
+    value -- "next" --> next["Next"]
+    value -- "someday" --> someday["Someday"]
+    value -- "date within windowDays,<br>or overdue" --> next
+    value -- "later date" --> upcoming["Upcoming, listed under Next"]
+    upcoming -- "the date gets close" --> next
+```
+
+Dragging sorts within Next, Someday or Inbox. It doesn't move a to-do between lists.
+
+Project and epic are set once, by MAKE IT AN ISSUE:
+
+```mermaid
+flowchart LR
+    draft["Inbox draft"] -- "MAKE IT AN ISSUE" --> issue["Issue in a project,<br>maybe under an epic"]
+    issue -- "change its project or epic<br>on GitHub, then REFRESH" --> moved["Grouped under the new one"]
+```
+
+A title can't be edited in Juggler either. That's also done on GitHub.
+
+### Finishing and removing
+
+```mermaid
+stateDiagram-v2
+    state "Inbox draft" as Draft
+    state "Issue in Juggler" as Issue
+    state "Archived in My plan" as Archived
+    state "Closed on GitHub" as Closed
+    state "Open on GitHub, not in Juggler" as Outside
+    [*] --> Draft
+    [*] --> Issue
+    Draft --> Issue: MAKE IT AN ISSUE
+    Draft --> Archived: DONE or the circle
+    Archived --> Draft: restore on GitHub
+    Draft --> [*]: REMOVE (asks first)
+    Issue --> Closed: DONE or the circle
+    Closed --> Issue: reopen on GitHub
+    Issue --> Outside: REMOVE
+    Outside --> Issue: FROM GITHUB, or timed again
+```
+
+DONE means the to-do is completed. It doesn't mean finished editing.
+
+### Timing work
+
+```mermaid
+flowchart TD
+    row["▶ on a row, or START<br>in the popup"] --> timer["Timer runs in the Now panel,<br>even if the page is closed"]
+    timer -- "STOP, or DONE on that to-do" --> long{"4 hours or more?"}
+    long -- yes --> ask["Asks how much to log"] --> log
+    long -- no --> log["Session log"]
+    track(["Track page"]) --> space["Space, at the page bottom"] --> project["Project"]
+    project --> existing["Choose an issue"] --> start["START, with a playlist"]
+    project --> new["+ New issue: title, description,<br>type, epic, estimate, When"]
+    new --> joins["Joins Juggler with that When"]
+    new --> start
+    start -- "not in Juggler yet" --> joined["Joins Juggler: its deadline,<br>else Someday"]
+    start -- "STOP, playlist end,<br>or page closed" --> log
+    log -- "if it's an issue" --> hours["Hours added on GitHub"]
+```
+
+Starting a timer on another to-do stops and logs the one that's running.
+
+## Found in use
+
+Not decided or built yet. Scot is using the app as it is first.
+
+- **DONE is misleading.** In the to-do popup it sits right below the description and project
+  fields, so it reads as "done editing", but it completes the to-do (2026-12-21: a new Inbox to-do
+  was archived this way). Idea: call it MARK COMPLETE, set it apart, and add CLOSE.
+- **No undo for DONE.** A completed draft can only be restored from the archived items of My plan on
+  GitHub. Idea: an UNDO next to the "Done: …" message.
+- **Space and project are hard to see when adding.** `#project` skips the Inbox, but only the
+  placeholder text hints at it, and nothing says that Space follows from the project. Idea: a Project
+  dropdown in quick entry, grouped by space, starting at Inbox, and the same grouping in the to-do
+  popup. Open: one dropdown or a separate Space, whether to remember the last project, and whether to
+  offer epics there.
 
 ## Time tracking
 
@@ -235,12 +390,16 @@ Checked against GitHub on 2026-12-20:
 - **A new item takes 3-6 s to show up in the project's item list.** So Juggler keeps this
   browser's own changes from the last minute on top of whatever it loads (`store.js`).
   Don't remove that: a reload just after a change would undo it on screen.
+- A draft's description survives becoming an issue, and the `Due:` line is added (2026-12-21, in
+  `scotfree/juggler`). Writing Target date on an org issue is only checked against a stand-in for
+  GitHub so far.
 - An expired token returns 401 on everything, so Juggler says so and asks for a new one.
 - Asking for a project field by a name it doesn't have is an error, not null.
 
 ## Not in the prototype
 
-The offline outbox, Apple Shortcut, bookmarklet, syncing the session log, the settings repo, and moving an issue to another project or epic after triage.
+The offline outbox, Apple Shortcut, bookmarklet, syncing the session log, the settings repo, editing a title,
+and moving an issue to another project or epic after triage.
 
 ## Options left open
 

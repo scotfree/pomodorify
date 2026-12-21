@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { parseWhen, normalizeWhen, formatWhen, daysUntil, isDay, localDay } from '../frontend/juggler/when.js';
-import { normalizeSettings, createSettingsStore } from '../frontend/juggler/settings.js';
+import { normalizeSettings, createSettingsStore, addMissingProjects } from '../frontend/juggler/settings.js';
 import { parseCapture, matchProjects, parseIssueRef } from '../frontend/juggler/capture.js';
-import { buildViews, groupByProject } from '../frontend/juggler/views.js';
+import { buildViews, groupByProject, afterIdFor } from '../frontend/juggler/views.js';
 import { createItemStore, RECENT_MS } from '../frontend/juggler/store.js';
 import { createTimer } from '../frontend/juggler/timer.js';
 import { createPomodorifyImport } from '../frontend/juggler/pomodorify-import.js';
@@ -94,6 +94,12 @@ test('store: missing or broken settings load as defaults', () => {
     assert.equal(createSettingsStore(fakeStorage()).exists(), false);
 });
 
+test('reading from GitHub only adds projects no space has', () => {
+    const spaces = [{ name: 'Mine', projects: [ATLAS, LIFE] }];
+    assert.deepEqual(addMissingProjects(spaces, [ATLAS, FIRE], 'New'), [...spaces, { name: 'New', projects: [FIRE] }]);
+    assert.equal(addMissingProjects(spaces, [LIFE], 'New'), spaces);
+});
+
 section('capture');
 test('title, project and time in any order', () => {
     const got = parseCapture('Fix #stew the gate !fri', PROJECTS, TODAY);
@@ -122,10 +128,10 @@ test('issue links and references', () => {
 section('views');
 const issue = (id, when, extra = {}) => ({ id, kind: 'issue', title: id, when, repo: 'scs/internal', epic: null, projectPaths: [ATLAS.project], ...extra });
 const ids = (list) => list.map(i => i.id);
-test('Next: dated within the window first, overdue on top, then undated in plan order', () => {
+test('Next keeps plan order; dates only decide what joins it', () => {
     const items = [issue('n1', 'next'), issue('d7', '2026-12-27'), issue('d8', '2026-12-28'), issue('late', '2026-12-01'), issue('s', 'someday'), issue('n2', 'next')];
     const v = buildViews(items, { today: TODAY, windowDays: 7 });
-    assert.deepEqual(ids(v.next), ['late', 'd7', 'n1', 'n2']);
+    assert.deepEqual(ids(v.next), ['n1', 'd7', 'late', 'n2']);
     assert.deepEqual(ids(v.upcoming), ['d8']);
     assert.deepEqual(ids(v.someday), ['s']);
 });
@@ -138,6 +144,18 @@ test('every item is in exactly one of next, upcoming and someday; drafts are als
     const v = buildViews(items, { today: TODAY, windowDays: 7 });
     assert.deepEqual([...ids(v.next), ...ids(v.upcoming), ...ids(v.someday)].sort(), ['a', 'b', 'c', 'draft']);
     assert.deepEqual(ids(v.inbox), ['draft']);
+});
+test('Upcoming is by date', () => {
+    const items = [issue('b', '2027-03-01'), issue('a', '2027-02-01')];
+    assert.deepEqual(ids(buildViews(items, { today: TODAY, windowDays: 7 }).upcoming), ['a', 'b']);
+});
+test('a dragged item lands after the one above it, or just before the next at the top', () => {
+    const items = ['s1', 'n1', 's2', 'n2', 'n3'].map(id => issue(id, id[0] === 'n' ? 'next' : 'someday'));
+    assert.equal(afterIdFor(items, ['n1', 'n3', 'n2'], 'n3'), 'n1');
+    assert.equal(afterIdFor(items, ['n3', 'n1', 'n2'], 'n3'), 's1');
+    assert.equal(afterIdFor(items, ['s2', 's1'], 's2'), null);
+    assert.equal(afterIdFor(items, ['n2', 'n1', 'n3'], 'n1'), 'n2');
+    assert.equal(afterIdFor([issue('a', 'next'), issue('b', 'next')], ['b', 'a'], 'b'), null);
 });
 test('groups by space, project and epic; unlisted ones go to Other', () => {
     const epic = { id: 'E', title: 'LIDAR' };
@@ -170,6 +188,25 @@ test('the list is there on the next visit', () => {
     createItemStore({ storage }).put(issue('a', 'next'));
     assert.deepEqual(ids(createItemStore({ storage }).items()), ['a']);
     assert.deepEqual(createItemStore({ storage: fakeStorage({ juggler_cache: 'junk' }) }).items(), []);
+});
+
+test('a new order survives a list that lags, keeps new items last, then expires', () => {
+    let t = 1000000;
+    const storage = fakeStorage();
+    const store = createItemStore({ storage, now: () => t });
+    const lagging = ['a', 'b', 'c'].map(id => issue(id, 'next'));
+    store.setLoaded(lagging);
+    store.move('a', 'b');
+    store.move('b', null);
+    store.move('c', null);
+    assert.deepEqual(ids(store.items()), ['c', 'b', 'a']);
+    t += 3000;
+    const reloaded = createItemStore({ storage, now: () => t });
+    reloaded.setLoaded([issue('new', 'next'), ...lagging]);
+    assert.deepEqual(ids(reloaded.items()), ['c', 'b', 'a', 'new']);
+    t += RECENT_MS;
+    reloaded.setLoaded(lagging);
+    assert.deepEqual(ids(reloaded.items()), ['a', 'b', 'c']);
 });
 
 section('timer');
@@ -233,12 +270,13 @@ test('loadItems follows pages and leaves out closed issues and pull requests', a
     assert.deepEqual(items.map(i => [i.id, i.kind, i.when]), [['a', 'draft', 'someday'], ['c', 'issue', 'next']]);
     assert.deepEqual(items[1].projectPaths, ['orgs/scs/projects/4']);
 });
-test('pullIn: an existing deadline wins, else the chosen list', async () => {
-    const gh = fakeGithub({ addProjectV2ItemById: { addProjectV2ItemById: { item: { id: 'it' } } }, updateProjectV2ItemFieldValue: {} });
+test('pullIn adds the issue and sets When; move sends the position', async () => {
+    const gh = fakeGithub({ addProjectV2ItemById: { addProjectV2ItemById: { item: { id: 'it' } } }, updateProjectV2ItemFieldValue: {}, updateProjectV2ItemPosition: {} });
     const api = createPlanApi(gh);
     assert.equal((await api.pullIn(PLAN, CONTENT, 'someday')).when, 'someday');
-    assert.equal((await api.pullIn(PLAN, { ...CONTENT, milestone: { dueOn: '2027-04-01T00:00:00Z' } }, 'next')).when, '2027-04-01');
-    assert.equal(gh.calls.at(-1)[1].v, '2027-04-01');
+    assert.equal(gh.calls.at(-1)[1].v, 'someday');
+    await api.move(PLAN, 'it', null);
+    assert.deepEqual(gh.calls.at(-1), ['updateProjectV2ItemPosition', { p: 'P', i: 'it', a: null }]);
 });
 test('triage reports the new issue even if filing it under the project fails', async () => {
     const gh = fakeGithub({

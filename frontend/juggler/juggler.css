@@ -6,7 +6,8 @@
 }
 
 #bg {
-    background-image: linear-gradient(rgba(10, 8, 25, 0.35), rgba(10, 8, 25, 0.35)), url("art/splash.jpg");
+    /* The splash at 30%: the page's own colour over it at 70%. */
+    background-image: linear-gradient(rgba(25, 25, 35, 0.7), rgba(25, 25, 35, 0.7)), url("art/splash.jpg");
 }
 
 .container {
@@ -89,13 +90,13 @@ textarea {
     min-width: 0;
 }
 
-.button-row button {
+.button-row > button {
     flex: 1;
     min-width: 0;
 }
 
 .inline-row button,
-.button-row button {
+.button-row > button {
     margin: 0;
     padding: 0.75rem 0.9rem;
     font-size: 1rem;
@@ -124,25 +125,24 @@ textarea {
     margin-bottom: 1rem;
 }
 
-/* --- When: Next / Someday / a date --- */
+/* --- When: a small button with a menu --- */
 
-.when-row {
-    display: flex;
-    gap: 0.5rem;
-    margin: 0.75rem 0;
+.when-picker {
+    position: relative;
+    display: inline-block;
 }
 
-.when-row button,
-.when-row input,
+.when-picker .when-button,
+.when-picker .when-menu button,
+.when-picker input,
 .tabs button {
-    flex: 1;
-    min-width: 0;
     margin: 0;
-    padding: 0.6rem 0.4rem;
+    padding: 0.6rem 0.7rem;
     box-sizing: border-box;
-    font-size: 0.9rem;
+    font-size: 0.85rem;
     letter-spacing: 0;
     text-transform: none;
+    white-space: nowrap;
     background: transparent;
     border: 1px solid rgba(230, 230, 250, 0.35);
     border-radius: 8px;
@@ -152,7 +152,36 @@ textarea {
     color-scheme: dark;
 }
 
-.when-row .on,
+.when-picker .when-button {
+    height: 100%;
+}
+
+.when-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    display: flex;
+    gap: 0.4rem;
+    padding: 0.5rem;
+    background: rgb(25, 25, 35);
+    border: 1px solid #8b008b;
+    border-radius: 8px;
+}
+
+#capture-input {
+    margin-bottom: 0.75rem;
+}
+
+#item-when {
+    margin-bottom: 1rem;
+}
+
+.tabs button {
+    flex: 1;
+    min-width: 0;
+}
+
 .tabs .on {
     background: rgba(139, 0, 139, 0.6);
     border-color: #c04ac0;
@@ -264,11 +293,19 @@ textarea {
     font-size: 1.1rem;
 }
 
-.todo .pick {
+.todo .handle {
     flex: none;
-    padding: 0.4rem 0.6rem;
-    font-size: 0.8rem;
-    border: 1px solid rgba(230, 230, 250, 0.35);
+    margin-right: -0.4rem;
+    padding: 0.4rem 0.2rem;
+    font-size: 1.1rem;
+    opacity: 0.5;
+    cursor: grab;
+    touch-action: none;  /* so a touch drags the row instead of scrolling */
+}
+
+.todo.dragging {
+    background: rgba(139, 0, 139, 0.35);
+    user-select: none;
 }
 
 /* --- Popups --- */
@@ -307,8 +344,10 @@ textarea {
     margin-bottom: 1.25rem;
 }
 
-#pull-results {
-    text-align: left;
+/* Room for the open dropdown and When menus, which a popup would otherwise cut off. */
+#pull-popup,
+#item-popup {
+    overflow: visible;
 }
 
 .popup a {
@@ -329,7 +368,97 @@ textarea {
         font-size: 0.75rem;
     }
 
-    .button-row button {
+    .button-row > button {
         font-size: 0.8rem;
     }
+}
+
+/* --- Type-to-filter dropdowns (combo.js) --- */
+
+.combo-native {
+    display: none !important;
+}
+
+.combo {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.combo-input {
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+    padding-right: 2rem;
+    cursor: pointer;
+    text-overflow: ellipsis;
+}
+
+/* The ▾ a select would show, also while typing (style.css's input:focus
+   resets the background). */
+.combo-input,
+.combo-input:focus {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23e6e6fa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.75rem center;
+    background-size: 0.75rem 0.5rem;
+}
+
+.combo-input:focus {
+    cursor: text;
+}
+
+.combo-list {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    min-width: 100%;
+    width: max-content;
+    max-width: min(36rem, calc(100vw - 16px));
+    max-height: 18rem;
+    overflow-y: auto;
+    box-sizing: border-box;
+    text-align: left;
+    background: rgb(25, 25, 35);
+    border: 2px solid #8b008b;
+    border-radius: 8px;
+    box-shadow: 0 0 20px rgba(139, 0, 139, 0.6);
+}
+
+.combo-option,
+.combo-none {
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9rem;
+}
+
+.combo-option {
+    cursor: pointer;
+}
+
+.combo-option.active {
+    background: rgba(139, 0, 139, 0.45);
+}
+
+.combo-option[aria-selected="true"] {
+    font-weight: 700;
+}
+
+.combo-option[aria-disabled="true"],
+.combo-none {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.combo-group {
+    padding: 0.5rem 0.75rem 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    opacity: 0.7;
+}
+
+.popup .combo {
+    margin-bottom: 0.75rem;
 }

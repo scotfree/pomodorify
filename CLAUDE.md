@@ -113,7 +113,7 @@ The UI matches Spotless's (same panels, playlist screen, popups, Now playing), a
 ### Juggler (`frontend/juggler/`)
 
 - Every to-do is an item in a private Projects v2 project, "Juggler: My plan": a draft (Inbox) or an issue. Its text field **When** is `next`, `someday` or a date. An issue not in My plan isn't in Juggler.
-- `juggler.js`: the UI. `plan-api.js`: GitHub calls, on top of the track app's `createGithubApi` (its `graphql`). `when.js`: parsing and showing When. `capture.js`: quick entry (`#project`, `!when`). `views.js`: Next / Upcoming / Someday / Inbox and grouping by project. `settings.js`: `windowDays` and the spaces. `timer.js`: the plain timer; its start time is stored, so only Stop ends it.
+- `juggler.js`: the UI. `plan-api.js`: GitHub calls, on top of the track app's `createGithubApi` (its `graphql`). `when.js`: parsing and showing When. `capture.js`: quick entry (`#project`, `!when`). `views.js`: Next / Upcoming / Someday / Inbox and grouping by project. `settings.js`: `windowDays` and the spaces. `when-picker.js`: the When button and menu. `drag.js`: drag to sort (order = the item position in My plan, no rank field). `combo.js`: a copy of Spotless's. `timer.js`: the plain timer; its start time is stored, so only Stop ends it.
 - `store.js`: the cached list plus this browser's changes from the last minute, because GitHub takes a few seconds to list a new item.
 - `pomodorify-import.js`: pulls in issues timed in the track app or Spotless by reading `pomodorify_hours`.
 - Reads track modules read-only (`session.js`, `loggers/*`, `github/*`), like Spotless. Own keys are prefixed `juggler_`; hours, GitHub token and pending queue are the shared ones.
@@ -171,6 +171,8 @@ Everything lives in a single `PomodorifyApp` class (`frontend/app.js`). The UI h
 - Issues created from the track app get the `pomodorify created` label and are assigned to the viewer
 - Juggler: one When field (`next`, `someday` or a date) instead of When plus Deadline. Scot's simplification: something is due on a date, current, or not
 - Juggler: existing GitHub issues don't appear by themselves. They're pulled in by hand or by being timed in Pomodorify, to Someday unless they have a deadline. Scot's rule
+- Juggler: Next is ranked freely by dragging. Dates only decide when an item joins it, so don't sort dated items to the top. New to-dos default to Someday, and When is one small button with a menu, not a row of buttons. Scot's choices
+- Juggler: spaces are defined only in its settings and never derived from GitHub owners
 - Juggler work goes straight to `main` (Scot wants the deploys). Anything that affects the other apps still needs a branch discussion
 - GitHub auth is a pasted classic PAT, because fine-grained tokens reportedly can't access user-owned Projects v2 (not verified)
 - Logging always records actual time played. There's no "undo / don't log" in v1; Clear plus the JSON export cover mistakes

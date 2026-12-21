@@ -4,17 +4,20 @@
 import { formatClock } from '../track/session.js';
 import { createGithubSettings } from '../track/github/settings.js';
 import { createGithubApi } from '../track/github/api.js';
-import { issueLabel } from '../track/github/picker.js';
+import { issueLabel, parseProjectChoice, projectValue } from '../track/github/picker.js';
 import { createLocalLogger } from '../track/loggers/local.js';
 import { createGithubLogger } from '../track/loggers/github.js';
-import { NEXT, SOMEDAY, localDay, isDay, daysUntil, formatWhen } from './when.js';
-import { createSettingsStore, allProjects, projectKey } from './settings.js';
+import { SOMEDAY, localDay, isDay, daysUntil, formatWhen } from './when.js';
+import { createSettingsStore, addMissingProjects, allProjects, projectKey } from './settings.js';
 import { parseCapture, parseIssueRef } from './capture.js';
-import { buildViews, groupByProject, projectOf } from './views.js';
+import { buildViews, groupByProject, projectOf, afterIdFor } from './views.js';
 import { createItemStore } from './store.js';
 import { createTimer } from './timer.js';
 import { createPomodorifyImport } from './pomodorify-import.js';
-import { createPlanApi } from './plan-api.js';
+import { createPlanApi, issueDeadline } from './plan-api.js';
+import { createWhenPicker } from './when-picker.js';
+import { enhanceSelect } from './combo.js';
+import { enableDrag } from './drag.js';
 
 const $ = (id) => document.getElementById(id);
 const PLAN_KEY = 'juggler_plan';
@@ -34,7 +37,7 @@ const pomodorify = createPomodorifyImport({ getTotals: localLogger.getTotals });
 let settings = settingsStore.load();
 let plan = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null');
 let view = 'next';
-let captureWhen = NEXT;      // the button chosen; a typed !time wins over it
+let captureWhen = SOMEDAY;   // the one picked; a typed !time wins over it
 let openItemId = null;
 let loadedAt = 0;
 let loading = null;
@@ -82,21 +85,6 @@ async function busy(button, fn) {
     }
 }
 
-// Next / Someday / date picker. getWhen returns the current value.
-function renderWhenRow(row, when, onPick) {
-    const choice = (value, label) => el('button', {
-        type: 'button', textContent: label, className: when === value ? 'on' : '', onclick: () => onPick(value),
-    });
-    row.replaceChildren(
-        choice(NEXT, 'Next'),
-        choice(SOMEDAY, 'Someday'),
-        el('input', {
-            type: 'date', value: isDay(when) ? when : '', className: isDay(when) ? 'on' : '', ariaLabel: 'Date',
-            onchange: (e) => { if (isDay(e.target.value)) onPick(e.target.value); },
-        }),
-    );
-}
-
 // --- setup and loading ---
 
 function showScreen() {
@@ -132,7 +120,7 @@ async function connect() {
 }
 
 async function suggestSettings() {
-    settings = settingsStore.save({ windowDays: settings.windowDays, spaces: await planApi.suggestSpaces() });
+    settings = settingsStore.save({ windowDays: settings.windowDays, spaces: addMissingProjects([], await planApi.suggestProjects(), 'My projects') });
     render();
 }
 
@@ -163,7 +151,7 @@ async function importFromPomodorify() {
         const ok = known || await attempt(`Adding ${found.repo}#${found.number}`, async () => {
             const issue = await planApi.getIssue(found);
             if (issue?.state !== 'OPEN') return;
-            store.put(await planApi.pullIn(plan, issue, SOMEDAY));
+            store.put(await planApi.pullIn(plan, issue, issueDeadline(issue) || SOMEDAY));
             added.push(issue.title);
         });
         if (ok) pomodorify.markSeen(found.label);
@@ -175,11 +163,12 @@ async function importFromPomodorify() {
 
 // --- lists ---
 
-function todoRow(item, today) {
+function todoRow(item, today, sortable = false) {
     const project = projectOf(item, allProjects(settings));
     const place = item.kind === 'draft' ? 'Inbox' : project?.name ?? item.repo;
     const late = isDay(item.when) && daysUntil(item.when, today) < 0;
-    return el('div', { className: 'todo' },
+    const row = el('div', { className: 'todo' },
+        ...(sortable ? [el('button', { className: 'handle', textContent: '⠿', title: 'Drag to sort', ariaLabel: `Move: ${item.title} (arrow keys)` })] : []),
         el('button', { className: 'check', title: 'Done', ariaLabel: `Done: ${item.title}`, onclick: (e) => busy(e.target, () => complete(item)) }),
         el('button', { className: 'open', onclick: () => openItem(item.id) },
             item.title,
@@ -188,13 +177,17 @@ function todoRow(item, today) {
                 ['', place, item.epic?.title, ...(item.labels ?? []).map(l => `#${l}`)].filter(t => t != null).join(' · '))),
         el('button', { className: 'go', textContent: '▶\uFE0E', title: 'Start timer', ariaLabel: `Start: ${item.title}`, onclick: () => startTimer(item) }),
     );
+    row.dataset.id = item.id;
+    return row;
 }
 
 function render() {
+    if (drag.active()) return;  // drawn again when the drag ends
     const today = localDay();
     const items = store.items();
     const views = buildViews(items, { today, windowDays: settings.windowDays });
     const rows = (list) => list.map(i => todoRow(i, today));
+    const sortable = (list) => list.map(i => todoRow(i, today, true));
     const empty = (text) => el('p', { className: 'note', textContent: text });
     const heading = (tag, text, className = '') => el(tag, { textContent: text, className });
 
@@ -205,12 +198,12 @@ function render() {
 
     let content;
     if (view === 'next') {
-        content = views.next.length > 0 ? rows(views.next) : [empty('Nothing on your list.')];
+        content = views.next.length > 0 ? sortable(views.next) : [empty('Nothing on your list.')];
         if (views.upcoming.length > 0) content.push(heading('h3', 'Upcoming'), ...rows(views.upcoming));
     } else if (view === 'inbox') {
-        content = views.inbox.length > 0 ? rows(views.inbox) : [empty('Everything has a project.')];
+        content = views.inbox.length > 0 ? sortable(views.inbox) : [empty('Everything has a project.')];
     } else if (view === 'someday') {
-        content = views.someday.length > 0 ? rows(views.someday) : [empty('Nothing parked.')];
+        content = views.someday.length > 0 ? sortable(views.someday) : [empty('Nothing parked.')];
     } else {
         content = groupByProject(items, settings).flatMap(({ space, projects }) => [
             heading('h3', space, 'space'),
@@ -226,17 +219,40 @@ function render() {
     renderTimer();
 }
 
+// --- sorting ---
+
+let moves = Promise.resolve();  // one at a time, as each position depends on the last
+
+const drag = enableDrag($('list'), {
+    onCancel: () => render(),
+    onDrop(id, viewIds) {
+        const previous = store.items().map(i => i.id);
+        const afterId = afterIdFor(store.items(), viewIds, id);
+        store.move(id, afterId);
+        render();
+        moves = moves.then(async () => {
+            const ok = await attempt('Moving', () => planApi.move(plan, id, afterId));
+            if (ok || leaving) return;
+            store.setOrder(previous);
+            render();
+        });
+    },
+});
+
 // --- capture ---
+
+const captureWhenPicker = createWhenPicker($('capture-when'), (when) => { captureWhen = when; renderCapture(); });
+
 
 const parsedCapture = () => parseCapture($('capture-input').value, allProjects(settings), localDay());
 
 function renderCapture() {
     const { title, project, when, ambiguous } = parsedCapture();
-    renderWhenRow($('capture-when'), when || captureWhen, (value) => { captureWhen = value; renderCapture(); });
+    captureWhenPicker.set(when || captureWhen);
     let place = 'Inbox';
     if (project) place = project.repo ? `new issue in ${project.repo} (${project.name})` : `Inbox: ${project.name} has no repo in Settings`;
     else if (ambiguous.length > 0) place = `Inbox: # fits ${ambiguous.map(p => p.name).join(', ')}`;
-    $('capture-preview').textContent = title ? `${formatWhen(when || captureWhen, localDay())} → ${place}` : '';
+    $('capture-preview').textContent = title ? `→ ${place}` : '';
 }
 
 async function capture(event) {
@@ -248,7 +264,7 @@ async function capture(event) {
             const draft = await planApi.addDraft(plan, title, when || captureWhen);
             store.put(draft);
             $('capture-input').value = '';
-            captureWhen = NEXT;
+            captureWhen = SOMEDAY;
             render();
             if (project?.repo) await planApi.triage(draft, project, null, putAndRender);
         });
@@ -265,6 +281,8 @@ function putAndRender(item) {
 
 // --- one to-do ---
 
+const itemWhenPicker = createWhenPicker($('item-when'), (when) => changeWhen(store.get(openItemId), when));
+
 function openItem(id) {
     openItemId = id;
     const item = store.get(id);
@@ -273,7 +291,7 @@ function openItem(id) {
     $('item-title').textContent = item.title;
     $('item-info').replaceChildren(isDraft ? 'Not in a project yet.'
         : el('a', { href: item.url, target: '_blank', rel: 'noopener', textContent: `${item.repo}#${item.number}` }));
-    renderWhenRow($('item-when'), item.when, (when) => changeWhen(store.get(id), when));
+    itemWhenPicker.set(item.when);
     $('item-remove-note').textContent = isDraft ? 'Remove deletes this to-do.' : 'Remove takes it out of Juggler. The issue stays open on GitHub.';
     $('triage-form').hidden = !isDraft;
     if (isDraft) {
@@ -286,16 +304,16 @@ function openItem(id) {
 
 const triageProject = () => allProjects(settings).find(p => projectKey(p) === $('triage-project').value);
 
-// Epics are an issue type, which only org repos have.
+// Epics are an issue type, which only org repos have; a user's come back empty.
 async function loadEpics() {
     const entry = triageProject();
     const select = $('triage-epic');
     select.hidden = true;
     select.replaceChildren(new Option('No epic', ''));
     $('triage-note').textContent = entry ? `Creates an issue in ${entry.repo}.` : '';
-    if (!entry?.project.startsWith('orgs/')) return;
+    if (!entry) return;
     await attempt('Loading epics', async () => {
-        const epics = await github.listOrgEpics(entry.project.split('/')[1]);
+        const epics = await github.listOrgEpics(entry.repo.split('/')[0]);
         if (triageProject() !== entry) return;  // another project was picked meanwhile
         select.append(...epics.map(e => new Option(e.title, e.id)));
         select.hidden = epics.length === 0;
@@ -393,42 +411,114 @@ async function stopTimer() {
 
 // --- pull in an existing issue ---
 
-const owners = () => [...new Set(allProjects(settings).flatMap(p => [p.repo.split('/')[0], p.project.split('/')[1]]).filter(Boolean))];
+// The same two dropdowns as Pomodorify's task row: project or repo, then issue.
+let pullLists = null;        // { projects, repos }, read once per visit
+const pullIssues = new Map();  // project choice -> its open issues
+let pulled = null;           // { ref, issue }: the issue chosen (issue null while loading)
+let pullWhen = SOMEDAY;
+const pullWhenPicker = createWhenPicker($('pull-when'), setPullWhen);
+enhanceSelect($('pull-project'));
+enhanceSelect($('pull-issue'));
 
-async function findIssues(event) {
-    event.preventDefault();
-    const words = $('pull-input').value.trim();
-    if (!words) return;
-    const results = $('pull-results');
-    results.replaceChildren('Looking…');
+const isHere = (ref) => store.items().some(i => i.repo === ref.repo && i.number === ref.number);
+const setPullNote = (text) => { $('pull-note').textContent = text; };
+
+function setPullWhen(when) {
+    pullWhen = when;
+    pullWhenPicker.set(when);
+}
+
+function resetPull() {
+    pulled = null;
+    $('pull-add-button').disabled = true;
+    setPullWhen(SOMEDAY);
+    setPullNote('');
+}
+
+async function openPull() {
+    resetPull();
+    $('pull-link').value = '';
+    renderPullIssues();
+    $('pull-popup').showModal();
+    if (pullLists) return;
+    setPullNote('Loading projects and repos…');
     try {
-        const ref = parseIssueRef(words);
-        const found = ref ? [{ ...ref, title: (await planApi.getIssue(ref)).title }] : await planApi.searchIssues(words, owners());
-        const isHere = (f) => store.items().some(i => i.repo === f.repo && i.number === f.number);
-        results.replaceChildren(...found.map(f => el('div', { className: 'todo' },
-            el('span', { className: 'open' }, f.title, el('span', { className: 'meta', textContent: `${f.repo}#${f.number}` })),
-            ...(isHere(f) ? ['Already here'] : [[SOMEDAY, 'Someday'], [NEXT, 'Next']].map(([when, label]) => el('button', {
-                className: 'pick', textContent: label, onclick: (e) => busy(e.target, () => pullIn(f, when, e.target.parentElement)),
-            }))))));
-        if (found.length === 0) results.replaceChildren('No open issues found.');
+        const [projects, repos] = await Promise.all([github.listProjects(), github.listRepos()]);
+        pullLists = { projects, repos };
+        $('pull-projects').replaceChildren(...projects.map(p => new Option(p.name, projectValue('project', p.id))));
+        $('pull-repos').replaceChildren(...repos.map(r => new Option(r.name, projectValue('repo', r.id))));
+        setPullNote('');
     } catch (error) {
-        results.replaceChildren(`Search failed: ${explain(error)}`);
+        setPullNote(`Loading failed: ${explain(error)}`);
     }
 }
 
-async function pullIn(found, fallback, row) {
-    const choices = row.querySelectorAll('.pick');
-    choices.forEach(b => { b.disabled = true; });
+function renderPullIssues() {
+    const issues = pullIssues.get($('pull-project').value);
+    $('pull-issue').hidden = !issues;
+    $('pull-issue').replaceChildren(new Option(issues?.length === 0 ? 'No open issues' : 'Issue', ''), ...(issues ?? []).map(i => {
+        const here = isHere(i);
+        const option = new Option(`#${i.number} ${i.title}${here ? ' (already here)' : ''}`, `${i.repo}#${i.number}`);
+        option.disabled = here;
+        return option;
+    }));
+}
+
+async function loadPullIssues() {
+    const value = $('pull-project').value;
+    const { kind, id } = parseProjectChoice(value);
+    resetPull();
+    renderPullIssues();
+    if (kind === 'none' || pullIssues.has(value)) return;
+    setPullNote('Loading issues…');
     try {
-        const issue = await planApi.getIssue(found);
-        if (issue.state !== 'OPEN') throw new Error('that issue is closed');
-        const item = await planApi.pullIn(plan, issue, fallback);
-        putAndRender(item);
-        choices.forEach(b => b.remove());
-        row.append(`Added: ${formatWhen(item.when, localDay())}`);
+        const issues = kind === 'project' ? await github.listProjectIssues(id) : await github.listRepoIssues(id);
+        pullIssues.set(value, issues);
+        if ($('pull-project').value !== value) return;  // another was picked meanwhile
+        setPullNote('');
+        renderPullIssues();
     } catch (error) {
-        choices.forEach(b => { b.disabled = false; });
-        row.querySelector('.meta').textContent = `Adding failed: ${explain(error)}`;
+        setPullNote(`Loading failed: ${explain(error)}`);
+    }
+}
+
+// Reads the chosen issue, to start from its own deadline if it has one.
+async function choosePull(ref) {
+    resetPull();
+    if (!ref) return;
+    if (isHere(ref)) return setPullNote(`${ref.repo}#${ref.number} is already here.`);
+    const choice = { ref, issue: null };
+    pulled = choice;
+    setPullNote('Reading the issue…');
+    try {
+        const issue = await planApi.getIssue(ref);
+        if (pulled !== choice) return;  // another was picked meanwhile
+        if (issue.state !== 'OPEN') return setPullNote(`${issue.title} is closed.`);
+        choice.issue = issue;
+        const deadline = issueDeadline(issue);
+        if (deadline) setPullWhen(deadline);
+        setPullNote(`${issue.title}${deadline ? ` · its deadline is ${deadline}` : ''}`);
+        $('pull-add-button').disabled = false;
+    } catch (error) {
+        if (pulled === choice) setPullNote(`Reading failed: ${explain(error)}`);
+    }
+}
+
+async function pullIn(event) {
+    event.preventDefault();
+    if (!pulled?.issue) return;
+    const { issue } = pulled;
+    $('pull-add-button').disabled = true;
+    try {
+        const item = await planApi.pullIn(plan, issue, pullWhen);
+        putAndRender(item);
+        resetPull();
+        $('pull-link').value = '';
+        renderPullIssues();
+        setPullNote(`Added: ${item.title} (${formatWhen(item.when, localDay())})`);
+    } catch (error) {
+        $('pull-add-button').disabled = false;
+        setPullNote(`Adding failed: ${explain(error)}`);
     }
 }
 
@@ -458,8 +548,11 @@ function saveSettings(event) {
 // Fills the box only; nothing changes until SAVE.
 async function suggestIntoBox() {
     try {
-        $('settings-spaces').value = JSON.stringify(await planApi.suggestSpaces(), null, 2);
-        $('settings-error').textContent = 'Read from GitHub. SAVE replaces your current list with this.';
+        const spaces = JSON.parse($('settings-spaces').value || '[]');
+        const all = addMissingProjects(spaces, await planApi.suggestProjects(), 'New from GitHub');
+        $('settings-spaces').value = JSON.stringify(all, null, 2);
+        $('settings-error').textContent = all === spaces ? 'Nothing new on GitHub.'
+            : 'Added a space at the end, "New from GitHub". Sort it out, then SAVE.';
     } catch (error) {
         $('settings-error').textContent = `Reading failed: ${explain(error)}`;
     }
@@ -485,8 +578,11 @@ $('create-plan-button').addEventListener('click', (e) => busy(e.target, async ()
 }));
 $('capture-form').addEventListener('submit', capture);
 $('capture-input').addEventListener('input', renderCapture);
-$('pull-button').addEventListener('click', () => { $('pull-results').replaceChildren(); $('pull-popup').showModal(); });
-$('pull-form').addEventListener('submit', findIssues);
+$('pull-button').addEventListener('click', openPull);
+$('pull-form').addEventListener('submit', pullIn);
+$('pull-project').addEventListener('change', loadPullIssues);
+$('pull-issue').addEventListener('change', () => choosePull(parseIssueRef($('pull-issue').value)));
+$('pull-link').addEventListener('input', () => { const ref = parseIssueRef($('pull-link').value); if (ref) choosePull(ref); });
 $('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) { view = e.target.dataset.view; render(); } });
 $('refresh-button').addEventListener('click', refresh);
 $('settings-button').addEventListener('click', openSettings);

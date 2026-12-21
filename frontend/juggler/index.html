@@ -43,9 +43,9 @@
             <section class="panel">
                 <form id="capture-form">
                     <input id="capture-input" autocomplete="off" aria-label="New to-do" placeholder="New to-do  #project  !fri">
-                    <div class="when-row" id="capture-when"></div>
                     <p class="note" id="capture-preview"></p>
                     <div class="button-row">
+                        <div id="capture-when"></div>
                         <button id="capture-button">ADD</button>
                         <button type="button" id="pull-button" class="list-button">FROM GITHUB</button>
                     </div>
@@ -74,7 +74,7 @@
     <dialog class="popup" id="item-popup">
         <h2 id="item-title"></h2>
         <p class="note" id="item-info"></p>
-        <div class="when-row" id="item-when"></div>
+        <div id="item-when"></div>
         <form id="triage-form">
             <select id="triage-project" aria-label="Project"></select>
             <select id="triage-epic" aria-label="Epic"></select>
@@ -91,12 +91,20 @@
 
     <dialog class="popup" id="pull-popup">
         <h2>From GitHub</h2>
-        <form id="pull-form" class="inline-row">
-            <input id="pull-input" autocomplete="off" aria-label="Issue link or search" placeholder="Issue link, or words to search">
-            <button>FIND</button>
+        <form id="pull-form">
+            <select id="pull-project" aria-label="Project or repo">
+                <option value="none">Project or repo</option>
+                <optgroup label="Projects" id="pull-projects"></optgroup>
+                <optgroup label="Repos" id="pull-repos"></optgroup>
+            </select>
+            <select id="pull-issue" aria-label="Issue" hidden></select>
+            <input id="pull-link" autocomplete="off" aria-label="Issue link" placeholder="or paste an issue link">
+            <p class="note" id="pull-note"></p>
+            <div class="button-row">
+                <div id="pull-when"></div>
+                <button id="pull-add-button" disabled>ADD</button>
+            </div>
         </form>
-        <p class="note">An issue that already has a deadline keeps it. Otherwise it goes to the list you pick.</p>
-        <div id="pull-results"></div>
     </dialog>
 
     <dialog class="popup" id="settings-popup">

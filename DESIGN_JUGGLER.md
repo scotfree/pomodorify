@@ -84,7 +84,8 @@ GitHub, and Juggler finds it by that title.
 Being in My plan is what makes an issue a to-do. Existing GitHub issues are not in Juggler
 until they're pulled in, which happens in two ways:
 
-- **From GitHub:** paste an issue link or search, then pick Someday or Next.
+- **From GitHub:** pick a project or repo, then an issue (the same type-to-filter dropdowns as
+  Pomodorify), or paste an issue link. When starts at Someday, or the issue's deadline, and can be changed.
 - **Automatically, when it's timed in Pomodorify.** It goes to Someday.
 
 In both cases, an issue that already has a deadline keeps it: a Deadline, Due, Due date,
@@ -99,10 +100,14 @@ browser. Removing an issue from Juggler sticks until it's worked on again.
 | View | Shows |
 |---|---|
 | **Inbox** | Captured, not yet sorted. The draft items in My plan. |
-| **Next** | Dated to-dos due within `windowDays` (a setting, default 7), overdue first, then everything with When = `next`. Items stay until they're done, as in Things. Dates further out are listed below, under Upcoming. |
+| **Next** | Everything with When = `next`, plus dated to-dos due within `windowDays` (a setting, default 7), in your own order. A date decides when an item joins Next, not where it ranks. Items stay until they're done, as in Things. Dates further out are listed below by date, under Upcoming. |
 | **Someday** | Parked (When = `someday`). |
 | **Space / Project / Epic** | Every to-do in Juggler under it, grouped by epic. |
 | **Now** | Not a list. The to-do whose timer is running, pinned at the top. |
+
+Next, Someday and Inbox are sorted by dragging (or with the arrow keys on the handle). The order is
+My plan's own item order on GitHub, so it needs no rank field and syncs across devices. New to-dos
+go last.
 
 A draft is in the Inbox and also in the list its When says, so a new to-do set to Next shows up
 in Next before it has a project.
@@ -123,7 +128,7 @@ triage.
 
 | From | How |
 |---|---|
-| Juggler | A quick-entry key (`n`). One line: a title, optionally `#project` and `!when` (`!next`, `!someday`, `!fri`, `!3d`, `!2w`, `!1/15`, `!jan15`). Next / Someday / date buttons do the same; Next is preselected, so When is never empty. With a `#project`, the to-do becomes an issue right away. A `#word` that fits several projects goes to the Inbox instead of guessing. |
+| Juggler | A quick-entry key (`n`). One line: a title, optionally `#project` and `!when` (`!next`, `!someday`, `!fri`, `!3d`, `!2w`, `!1/15`, `!jan15`). A small When button does the same: it shows the current value and opens a menu with the others. It starts at Someday, so When is never empty. With a `#project`, the to-do becomes an issue right away. A `#word` that fits several projects goes to the Inbox instead of guessing. |
 | iPhone / Mac share sheet | An Apple Shortcut that creates the same draft through the GitHub API. It works for selected text, links and shared emails. iOS Safari has no web share target, so Shortcuts is the practical route, and needs no native app. |
 | Web pages | A bookmarklet for the selection and page link. |
 | Email, forwarded | Needs a server piece: a Lambda on `/api/*` behind the same CloudFront distribution (already the plan for server-side features). Later. Until then, the Shortcut on a shared email. |
@@ -162,7 +167,8 @@ Example values only. The real file lives in the user's private repo, never in th
 
 `project`, `repo` or both. A project can be only a repo. `tag` is an optional short name for
 `#`. In the prototype this is kept in the browser (`juggler_settings`), edited in Settings, and
-first filled in from your GitHub projects.
+first filled in with your GitHub projects, all in one space. Spaces are your own grouping, not
+tied to GitHub owners: one space can mix owners, and one owner's repos can be in several.
 
 ## Offline
 
@@ -208,8 +214,7 @@ Checked against GitHub on 2026-12-20:
 
 ## Not in the prototype
 
-The offline outbox, Apple Shortcut, bookmarklet, dated session logs, the settings repo, moving
-to-dos up and down by hand, and moving an issue to another project or epic after triage.
+The offline outbox, Apple Shortcut, bookmarklet, dated session logs, the settings repo, and moving an issue to another project or epic after triage.
 
 ## Options left open
 

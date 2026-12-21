@@ -40,6 +40,14 @@ export const projectKey = (entry) => entry.project || entry.repo;
 
 export const allProjects = (settings) => settings.spaces.flatMap(s => s.projects);
 
+// Adds the projects that aren't in any space yet, as one new space to sort out by
+// hand. Spaces are the user's own grouping, so nothing already there changes.
+export function addMissingProjects(spaces, projects, name) {
+    const known = new Set(spaces.flatMap(s => s.projects).map(projectKey));
+    const missing = projects.filter(p => !known.has(projectKey(p)));
+    return missing.length > 0 ? [...spaces, { name, projects: missing }] : spaces;
+}
+
 export function createSettingsStore(storage = globalThis.localStorage) {
     return {
         exists: () => storage.getItem(SETTINGS_KEY) !== null,

@@ -5,18 +5,28 @@ import { projectKey } from './settings.js';
 
 const byDate = (a, b) => a.when.localeCompare(b.when);  // sort() is stable
 
-// next: dated items due within windowDays (overdue first), then the undated Next
-// ones. upcoming: dated further out. inbox: drafts, i.e. no project yet; they
+// next: the undated Next ones and dated ones due within windowDays, together in My
+// plan's order: a date decides when an item joins Next, not where it ranks.
+// upcoming: dated further out, by date. inbox: drafts, i.e. no project yet; they
 // are also in the list their When says.
 export function buildViews(items, { today, windowDays }) {
-    const dated = items.filter(i => i.when !== NEXT && i.when !== SOMEDAY).sort(byDate);
-    const isNear = (i) => daysUntil(i.when, today) <= windowDays;
+    const isFar = (i) => i.when !== NEXT && i.when !== SOMEDAY && daysUntil(i.when, today) > windowDays;
     return {
-        next: [...dated.filter(isNear), ...items.filter(i => i.when === NEXT)],
-        upcoming: dated.filter(i => !isNear(i)),
+        next: items.filter(i => i.when !== SOMEDAY && !isFar(i)),
+        upcoming: items.filter(isFar).sort(byDate),
         someday: items.filter(i => i.when === SOMEDAY),
         inbox: items.filter(i => i.kind === 'draft'),
     };
+}
+
+// Where a dragged item goes in the whole plan, given the new order of the view it was
+// dragged in: the id of the item to put it after, or null for the top. It lands
+// right after the item above it, or, at the top of the view, right before the next one.
+export function afterIdFor(items, viewIds, id) {
+    const at = viewIds.indexOf(id);
+    if (at > 0) return viewIds[at - 1];
+    const rest = items.filter(i => i.id !== id);
+    return rest[rest.findIndex(i => i.id === viewIds[1]) - 1]?.id ?? null;
 }
 
 // The settings entry an item belongs to: by GitHub project, else by repo.

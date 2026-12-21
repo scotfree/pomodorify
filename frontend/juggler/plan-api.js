@@ -172,23 +172,20 @@ export function createPlanApi(github) {
             return data.repository.issue;
         },
 
-        // Open issues matching some words, in the given owners' repos.
-        async searchIssues(words, owners) {
-            const q = `is:issue is:open ${owners.map(o => `user:${o}`).join(' ')} ${words}`;
-            const data = await graphql(`query($q: String!) { search(type: ISSUE, query: $q, first: 20) {
-                nodes { ... on Issue { number title repository { nameWithOwner } } } } }`, { q });
-            return data.search.nodes.filter(n => n?.number)
-                .map(n => ({ repo: n.repository.nameWithOwner, number: n.number, title: n.title }));
-        },
-
-        // Pulls an existing issue in. Its own deadline wins over `fallback`.
-        async pullIn(plan, issue, fallback) {
-            const when = issueDeadline(issue) || fallback;
+        // Pulls an existing issue in.
+        async pullIn(plan, issue, when) {
             const data = await graphql(`mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: { projectId: $p, contentId: $c }) { item { id } } }`,
                 { p: plan.id, c: issue.id });
             const { id } = data.addProjectV2ItemById.item;
             await setWhen(plan, id, when);
             return toItem(id, issue, when);
+        },
+
+        // Puts an item right after another in My plan (null: first).
+        async move(plan, itemId, afterId) {
+            await graphql(`mutation($p: ID!, $i: ID!, $a: ID) {
+                updateProjectV2ItemPosition(input: { projectId: $p, itemId: $i, afterId: $a }) { clientMutationId } }`,
+                { p: plan.id, i: itemId, a: afterId }, KEEP);
         },
 
         // Done: closes the issue. A draft can't be closed, so it's archived in My plan.
@@ -208,24 +205,23 @@ export function createPlanApi(github) {
                 { p: plan.id, i: item.id }, KEEP);
         },
 
-        // First-run settings: a space per GitHub owner with its open projects, each
-        // with the repo most of its issues are in, plus your own `juggler` repo if there is one.
-        async suggestSpaces() {
+        // Every open project you can see, each with the repo most of its issues are in,
+        // plus your own `juggler` repo if there is one: [{ name, project?, repo }].
+        async suggestProjects() {
             const projects = `projectsV2(first: 30, query: "is:open") { nodes { title closed resourcePath
                 items(first: 30) { nodes { content { ... on Issue { repository { nameWithOwner } } } } } } }`;
             const { viewer } = await graphql(`query { viewer { login repository(name: "juggler") { nameWithOwner }
                 ${projects} organizations(first: 20) { nodes { login ${projects} } } } }`);
-            return [viewer, ...viewer.organizations.nodes].map(owner => ({
-                name: owner.login,
-                projects: [
-                    ...(owner.repository ? [{ name: 'Personal', repo: owner.repository.nameWithOwner }] : []),
-                    ...(owner.projectsV2?.nodes ?? []).filter(p => p && !p.closed && p.title !== PLAN_TITLE).map(p => ({
+            return [
+                ...(viewer.repository ? [{ name: 'Personal', repo: viewer.repository.nameWithOwner }] : []),
+                ...[viewer, ...viewer.organizations.nodes].flatMap(owner => owner.projectsV2?.nodes ?? [])
+                    .filter(p => p && !p.closed && p.title !== PLAN_TITLE)
+                    .map(p => ({
                         name: p.title,
                         project: p.resourcePath.replace(/^\//, ''),
                         repo: mostCommon(p.items.nodes.map(i => i?.content?.repository?.nameWithOwner).filter(Boolean)),
                     })),
-                ],
-            })).filter(s => s.projects.length > 0);
+            ];
         },
     };
 }

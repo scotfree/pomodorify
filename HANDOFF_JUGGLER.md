@@ -1,5 +1,10 @@
 # Juggler — handoff
 
+> **Update, later on 2026-12-20:** the GitHub test passed and the prototype is built on
+> `main` (`frontend/juggler/`, `tests/juggler.test.mjs`). When and Deadline are now one When
+> field, and only issues that are pulled in appear. `DESIGN_JUGGLER.md` is current; the
+> decisions and next steps below are from before that. `spike.html` still uses the old fields.
+
 Written 2026-12-20 at the end of a cloud session, so the work can continue in Claude
 Code on Scot's laptop. Read this, then `DESIGN_JUGGLER.md`.
 

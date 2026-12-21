@@ -1,6 +1,7 @@
 # Juggler — Design
 
-Status: draft, 2026-12-20. No code yet.
+Status: prototype built 2026-12-20 in `frontend/juggler/`. The GitHub assumptions are checked
+(see Verified). What isn't built yet is under Not in the prototype.
 
 ## Goal
 
@@ -62,36 +63,57 @@ Rejected alternatives:
 ### Shared and personal state
 
 An issue's existence, title, epic and labels are shared: collaborators see them. Your
-planning is personal: what's Next, what's Someday, your order and deadlines. Personal
+planning is personal: when you'll do it, and your order. Personal
 state therefore never goes on the issue itself. It lives in one hidden, personal
 Projects v2 project, **My plan**, that holds items from every space:
 
 | My plan field | Values |
 |---|---|
-| **When** | Next, Someday, or empty |
-| **Deadline** | date |
+| **When** (text) | `next`, `someday`, or a date (`2027-01-15`) |
 | Order | Projects v2's own item position |
 
-The user never sees My plan as a project. It's plumbing.
+When is one field, not a list plus a deadline. If there's a real deadline, it's the date. If
+not, it's either current (`next`, which stays true until it's done) or it isn't (`someday`).
+An empty or unreadable value counts as `someday`.
+
+The user never sees My plan as a project. It's plumbing. It's called "Juggler: My plan" on
+GitHub, and Juggler finds it by that title.
+
+### Only what you pull in
+
+Being in My plan is what makes an issue a to-do. Existing GitHub issues are not in Juggler
+until they're pulled in, which happens in two ways:
+
+- **From GitHub:** paste an issue link or search, then pick Someday or Next.
+- **Automatically, when it's timed in Pomodorify.** It goes to Someday.
+
+In both cases, an issue that already has a deadline keeps it: a Deadline, Due, Due date,
+Target date or End date field, else its milestone's due date.
+
+Pomodorify's apps weren't changed for this. Juggler reads their local totals
+(`pomodorify_hours`, keyed `owner/repo#12 Title`), so it only sees sessions run in the same
+browser. Removing an issue from Juggler sticks until it's worked on again.
 
 ## Views
 
 | View | Shows |
 |---|---|
 | **Inbox** | Captured, not yet sorted. The draft items in My plan. |
-| **Next** | What you've committed to (When = Next), plus anything due or overdue. Items stay until they're done, as in Things. |
-| **Someday** | Parked (When = Someday). |
-| **Space / Project / Epic** | Everything open under it, grouped by epic. |
+| **Next** | Dated to-dos due within `windowDays` (a setting, default 7), overdue first, then everything with When = `next`. Items stay until they're done, as in Things. Dates further out are listed below, under Upcoming. |
+| **Someday** | Parked (When = `someday`). |
+| **Space / Project / Epic** | Every to-do in Juggler under it, grouped by epic. |
 | **Now** | Not a list. The to-do whose timer is running, pinned at the top. |
 
-Empty When means the to-do just lives in its project, like Things' Anytime.
+A draft is in the Inbox and also in the list its When says, so a new to-do set to Next shows up
+in Next before it has a project.
 
 ## Inbox and triage
 
 Quick entry creates a **draft item** in My plan: no repo, nothing public. Triage
 converts it into an issue in the chosen project's default repo
 (`convertProjectV2DraftIssueItemToIssue`), adds it to that project and sets an epic if
-one is given. Small private to-dos can stay drafts forever.
+one is given. Small private to-dos can stay drafts forever. A draft can't be closed, so Done
+archives it in My plan.
 
 Drafts also get around a GitHub limit: an issue can't move between owners, so an inbox
 repo under one account couldn't feed work into an org. A draft has no repo until
@@ -101,7 +123,7 @@ triage.
 
 | From | How |
 |---|---|
-| Juggler | A quick-entry key. One line: title, optionally `#project` and a deadline. |
+| Juggler | A quick-entry key (`n`). One line: a title, optionally `#project` and `!when` (`!next`, `!someday`, `!fri`, `!3d`, `!2w`, `!1/15`, `!jan15`). Next / Someday / date buttons do the same; Next is preselected, so When is never empty. With a `#project`, the to-do becomes an issue right away. A `#word` that fits several projects goes to the Inbox instead of guessing. |
 | iPhone / Mac share sheet | An Apple Shortcut that creates the same draft through the GitHub API. It works for selected text, links and shared emails. iOS Safari has no web share target, so Shortcuts is the practical route, and needs no native app. |
 | Web pages | A bookmarklet for the selection and page link. |
 | Email, forwarded | Needs a server piece: a Lambda on `/api/*` behind the same CloudFront distribution (already the plan for server-side features). Later. Until then, the Shortcut on a shared email. |
@@ -124,19 +146,23 @@ any future user gets their own:
 
 ```json
 {
-  "plan": "users/scotfree/projects/7",
+  "windowDays": 7,
   "spaces": [
     { "name": "SCS work", "projects": [
-      { "project": "orgs/Salmon-Creek-Systems/projects/4", "repo": "Salmon-Creek-Systems/atlas" }
+      { "name": "Stewardship Atlas", "tag": "atlas", "project": "orgs/Salmon-Creek-Systems/projects/4", "repo": "Salmon-Creek-Systems/atlas" }
     ]},
     { "name": "Life", "projects": [
-      { "project": "users/scotfree/projects/9", "repo": "scotfree/life" }
+      { "name": "Personal", "repo": "scotfree/juggler" }
     ]}
   ]
 }
 ```
 
 Example values only. The real file lives in the user's private repo, never in this one.
+
+`project`, `repo` or both. A project can be only a repo. `tag` is an optional short name for
+`#`. In the prototype this is kept in the browser (`juggler_settings`), edited in Settings, and
+first filled in from your GitHub projects.
 
 ## Offline
 
@@ -165,36 +191,28 @@ screen, with Spotify and YouTube sessions under Start.
 v1 uses a pasted classic PAT, as now, with `repo`, `project` and `read:org` scopes. A
 real "Log in with GitHub" needs a token exchange, so it waits for the `/api/*` Lambda.
 
-## Verified (2026-12-21)
+## Verified
 
-The test page (`frontend/juggler/spike.html`) passed every check against real GitHub
-with Scot's classic PAT (`repo`, `project`, `read:org`):
+Checked against GitHub on 2026-12-20:
 
-1. A **user-owned** project can hold an **org** issue
-   (Salmon-Creek-Systems/stewardship_atlas#129), and its When field can be set. So one
-   "My plan" for every space works.
-2. A classic PAT can create a personal project, add the When (single select) and
-   Deadline (date) fields, create draft items, set their fields, and convert a draft
-   into an issue. **The fields carry over** when a draft is converted.
-3. Timing: a draft is created in about 0.4–0.5 s. Loading My plan (3 items, with field
-   values) takes about 0.4 s. An org project's first 100 items take about 1.2 s
-   (Stewardship Atlas has 184).
+- A user-owned project can hold an org's issues, with When set on them.
+- Drafts can be created, given a When, and converted to issues. The item keeps its id and When.
+- A pasted classic PAT can do all of this (the spike page, run separately with Scot's token).
+- Requests take about 0.4-0.8 s each. An org project's first 100 items take about 1.2 s, one
+  more reason to load only My plan.
+- **A new item takes 3-6 s to show up in the project's item list.** So Juggler keeps this
+  browser's own changes from the last minute on top of whatever it loads (`store.js`).
+  Don't remove that: a reload just after a change would undo it on screen.
+- An expired token returns 401 on everything, so Juggler says so and asks for a new one.
+- Asking for a project field by a name it doesn't have is an error, not null.
 
-What this means for the build:
+## Not in the prototype
 
-- **The project's item list lags behind writes.** Straight after a draft was created
-  and read back by id, listing the project's items returned 0. On the next run it was
-  there. So Juggler shows its own writes from the local cache and never relies on an
-  immediate re-list.
-- **Next loads from My plan only**, which is small and fast. Org project lists are slower
-  (and paged at 100), so project views load on demand and are cached.
-- An expired token returns 401 on everything. The apps should say "GitHub token expired
-  or invalid" plainly instead of a bare HTTP error. Scot's first test runs were lost to
-  this.
+The offline outbox, Apple Shortcut, bookmarklet, dated session logs, the settings repo, moving
+to-dos up and down by hand, and moving an issue to another project or epic after triage.
 
 ## Options left open
 
-- Quick-entry syntax beyond `#project` and a deadline.
 - Repeating to-dos (not used in Things today).
 - Native Mac/iOS clients, only if widgets, notifications or real offline use turn out
   to matter.

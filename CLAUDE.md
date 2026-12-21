@@ -12,7 +12,7 @@ Pomodorify is a pure client-side static web app. No build step, no package manag
 
 - **Help page** (`/help/index.html`, `frontend/help/`): one page for both Spotless and the track app (the general idea, then short illustrated steps for the core tasks). Every panel in both apps has a small `?` (`.help-link`, top right) that opens it in a new tab at the matching section (`#start`, `#task`, `#create`, `#spotify`, `#github`); the track login screen links to `#spotify`. Neither app imports anything from it. Screenshots are JPEGs captured from the real pages with stubbed services: re-run `tools/help-screenshots.cjs` after UI changes.
 
-- **Juggler** (planned, `frontend/juggler/`): a to-do app with GitHub issues as the source of truth, sharing the taxonomy space → project → epic → to-do. Only a design (`DESIGN_JUGGLER.md`), a throwaway GitHub test page (`frontend/juggler/spike.html`) and an art folder exist so far. Start from `HANDOFF_JUGGLER.md`.
+- **Juggler** (`/juggler/index.html`, `frontend/juggler/`): a prototype to-do app with GitHub issues as the source of truth, sharing the taxonomy space → project → epic → to-do. Design: `DESIGN_JUGGLER.md`. `spike.html` there is a throwaway test page.
 
 - **Invoice tool** (`tools/invoice/`, never deployed): a Python CLI that fills a .docx invoice template (docxtpl / Jinja tokens) from task JSON files and a per-project params file. See `tools/invoice/README.md`. Its venv (`tools/invoice/.venv`, docxtpl) and `tools/invoice/local/` (real templates, params with tax ID and client details, filled invoices) are gitignored: **the repo is public, so nothing client-specific is ever committed.**
 
@@ -57,10 +57,14 @@ node tests/spotless.test.mjs
 ```
 
 ```bash
+node tests/juggler.test.mjs
+```
+
+```bash
 tools/invoice/.venv/bin/python tests/test_invoice.py   # or python3: the 2 docx render tests then skip
 ```
 
-CI runs the three Node suites, not the invoice tests yet (#31). `tests/test.mjs` covers the root app's pure functions in `frontend/utils.js`. The `selectTracksForDuration` function accepts an injectable shuffle function as a third argument (defaults to `Math.random`).
+CI runs the four Node suites, not the invoice tests yet (#31). `tests/test.mjs` covers the root app's pure functions in `frontend/utils.js`. The `selectTracksForDuration` function accepts an injectable shuffle function as a third argument (defaults to `Math.random`).
 
 `tests/track.test.mjs` covers the track app. Everything with logic takes its dependencies (storage, `now`, `fetch`, the SDK loader, `random`) as injectable arguments. That includes the playback adapter, which is tested against a fake `Spotify.Player`. The end-detection fixtures are real Safari spike logs. DOM wiring (`track/track.js`) and the real SDK are tested by hand in the browser.
 
@@ -105,6 +109,14 @@ The UI matches Spotless's (same panels, playlist screen, popups, Now playing), a
 - `build.js`: **Build from a list** (the popup). The pasted list is a pool, not the playlist: lines are shuffled and searched one at a time (`searchSong`: query + ` audio`, Music category then all of YouTube, 1–12 min, first usable result) until the Duration is full plus one over, so unneeded lines cost no quota. If the pool runs short, filler comes from the other results of the searches made, then from an `instrumental bluegrass` search. Spotify track links become a title via the public oEmbed endpoint (no login, title only). Results are cached by query in `spotless_song_cache` (300 queries, 30 days). Only the final playlist is saved, under the given title.
 - `labels.js`: label counts per playlist (`labels: { name: sessions }` on each `spotless_playlists` entry). Each session that plays time adds 1 per label: the GitHub issue's labels (fetched when the issue is chosen, through the track API object's `graphql`) or, for No Project, the comma-separated Labels field. Case-insensitive, keeps the first spelling. `pomodorify created` is ignored. Recorded synchronously in `finishSession()`, so `pagehide` counts too. Shown on the preview of a saved playlist.
 - `playback/youtube.js`: the adapter. It steps through the list itself with `loadVideoById` so a video that won't play (errors 100/101/150) is skipped instead of stopping the session. `next()` (past the last track ends the session) and `previous()` (restarts the track if more than 3 s in). Skipping only moves the position: logged time is still time played.
+
+### Juggler (`frontend/juggler/`)
+
+- Every to-do is an item in a private Projects v2 project, "Juggler: My plan": a draft (Inbox) or an issue. Its text field **When** is `next`, `someday` or a date. An issue not in My plan isn't in Juggler.
+- `juggler.js`: the UI. `plan-api.js`: GitHub calls, on top of the track app's `createGithubApi` (its `graphql`). `when.js`: parsing and showing When. `capture.js`: quick entry (`#project`, `!when`). `views.js`: Next / Upcoming / Someday / Inbox and grouping by project. `settings.js`: `windowDays` and the spaces. `timer.js`: the plain timer; its start time is stored, so only Stop ends it.
+- `store.js`: the cached list plus this browser's changes from the last minute, because GitHub takes a few seconds to list a new item.
+- `pomodorify-import.js`: pulls in issues timed in the track app or Spotless by reading `pomodorify_hours`.
+- Reads track modules read-only (`session.js`, `loggers/*`, `github/*`), like Spotless. Own keys are prefixed `juggler_`; hours, GitHub token and pending queue are the shared ones.
 
 ### Root app
 
@@ -157,6 +169,9 @@ Everything lives in a single `PomodorifyApp` class (`frontend/app.js`). The UI h
 - GitHub hours go to the first match in an ordered field-name list (org issue field, then Projects v2 number field), else a comment. Default `Worked Hours`, `Time Actual[hours]`. `Worked Hours` is the Salmon-Creek-Systems org issue field from the internal repo's TA project system; Time Actual is an older project #4 field. Scot chose the fallback chain
 - GitHub has no atomic increment. Don't drop the pending queue's "already written?" check on retry: it's what stops a lost response from double-adding hours
 - Issues created from the track app get the `pomodorify created` label and are assigned to the viewer
+- Juggler: one When field (`next`, `someday` or a date) instead of When plus Deadline. Scot's simplification: something is due on a date, current, or not
+- Juggler: existing GitHub issues don't appear by themselves. They're pulled in by hand or by being timed in Pomodorify, to Someday unless they have a deadline. Scot's rule
+- Juggler work goes straight to `main` (Scot wants the deploys). Anything that affects the other apps still needs a branch discussion
 - GitHub auth is a pasted classic PAT, because fine-grained tokens reportedly can't access user-owned Projects v2 (not verified)
 - Logging always records actual time played. There's no "undo / don't log" in v1; Clear plus the JSON export cover mistakes
 - Invoice tool: one params file per billed project (`--params`), not a multi-project file. Scot chose this because it isn't known whether a client wants projects merged on one invoice

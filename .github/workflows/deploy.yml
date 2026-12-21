@@ -26,6 +26,7 @@ jobs:
           node tests/test.mjs
           node tests/track.test.mjs
           node tests/spotless.test.mjs
+          node tests/juggler.test.mjs
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4

@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import { parseWhen, normalizeWhen, formatWhen, daysUntil, isDay, localDay } from '../frontend/juggler/when.js';
+import { normalizeSettings, createSettingsStore } from '../frontend/juggler/settings.js';
+import { parseCapture, matchProjects, parseIssueRef } from '../frontend/juggler/capture.js';
+import { buildViews, groupByProject } from '../frontend/juggler/views.js';
+import { createItemStore, RECENT_MS } from '../frontend/juggler/store.js';
+import { createTimer } from '../frontend/juggler/timer.js';
+import { createPomodorifyImport } from '../frontend/juggler/pomodorify-import.js';
+import { createPlanApi, issueDeadline, toItem, PLAN_TITLE } from '../frontend/juggler/plan-api.js';
+
+let passed = 0;
+let failed = 0;
+const pending = [];
+const section = (name) => pending.push(async () => console.log(`\n${name}`));
+const test = (name, fn) => pending.push(async () => {
+    try {
+        await fn();
+        console.log(`  ✓ ${name}`);
+        passed++;
+    } catch (err) {
+        console.error(`  ✗ ${name}\n    ${err.message}`);
+        failed++;
+    }
+});
+
+function fakeStorage(data = {}) {
+    return {
+        getItem: (k) => (k in data ? data[k] : null),
+        setItem: (k, v) => { data[k] = String(v); },
+        removeItem: (k) => { delete data[k]; },
+        data,
+    };
+}
+
+const TODAY = '2026-12-20';  // a Sunday
+
+section('when');
+test('parses next, someday and relative days', () => {
+    const cases = {
+        next: 'next', Someday: 'someday', today: TODAY, tomorrow: '2026-12-21', '3d': '2026-12-23', '2w': '2027-01-03',
+        fri: '2026-12-25', friday: '2026-12-25', thurs: '2026-12-24', sun: '2026-12-27',
+    };
+    for (const [text, want] of Object.entries(cases)) assert.equal(parseWhen(text, TODAY), want, text);
+});
+test('parses dates; without a year they are the next one', () => {
+    const cases = {
+        '2027-01-15': '2027-01-15', '12/25': '2026-12-25', '12/20': TODAY, '1/15': '2027-01-15', '1/15/2028': '2028-01-15',
+        jan15: '2027-01-15', 'Dec 31': '2026-12-31',
+    };
+    for (const [text, want] of Object.entries(cases)) assert.equal(parseWhen(text, TODAY), want, text);
+});
+test('rejects what is not a time', () => {
+    for (const t of ['', 'soon', 'fr', '2/30', '2027-02-30', '13/1', 'foo12', 'friend', undefined]) assert.equal(parseWhen(t, TODAY), '', String(t));
+});
+test('an unreadable or empty stored value is Someday', () => {
+    assert.deepEqual(['Next', ' someday ', '2027-01-15', '', null, 'junk'].map(normalizeWhen),
+        ['next', 'someday', '2027-01-15', 'someday', 'someday', 'someday']);
+});
+test('formats relative to today', () => {
+    const cases = {
+        next: 'Next', someday: 'Someday', '2026-12-18': '2 days overdue', '2026-12-19': '1 day overdue', [TODAY]: 'Today',
+        '2026-12-21': 'Tomorrow', '2026-12-25': 'Fri, Dec 25', '2026-12-30': 'Dec 30', '2027-01-15': 'Jan 15, 2027',
+    };
+    for (const [when, want] of Object.entries(cases)) assert.equal(formatWhen(when, TODAY), want);
+});
+test('day counts ignore daylight saving; localDay is the local day', () => {
+    assert.equal(daysUntil('2026-11-02', '2026-10-31'), 2);
+    assert.equal(localDay(new Date(2026, 11, 20, 23, 59).getTime()), TODAY);
+    assert.equal(isDay('2026-1-5'), false);
+});
+
+const ATLAS = { name: 'Stewardship Atlas', tag: '', project: 'orgs/scs/projects/4', repo: 'scs/internal' };
+const FIRE = { name: 'SCVFD Fire Atlas', tag: '', project: 'orgs/scs/projects/6', repo: 'scs/internal' };
+const LIFE = { name: 'Personal', tag: 'home', project: '', repo: 'me/juggler' };
+const PROJECTS = [ATLAS, FIRE, LIFE];
+const SETTINGS = { windowDays: 7, spaces: [{ name: 'Work', projects: [ATLAS, FIRE] }, { name: 'Life', projects: [LIFE] }] };
+
+section('settings');
+test('defaults, trims and accepts project URLs', () => {
+    assert.deepEqual(normalizeSettings({}), { windowDays: 7, spaces: [] });
+    const s = normalizeSettings({ windowDays: '3', spaces: [{ projects: [{ project: 'https://github.com/orgs/scs/projects/4' }, { repo: ' me/x ' }] }] });
+    assert.equal(s.windowDays, 3);
+    assert.deepEqual(s.spaces[0].projects.map(p => [p.name, p.project, p.repo]), [['orgs/scs/projects/4', 'orgs/scs/projects/4', ''], ['me/x', '', 'me/x']]);
+});
+test('rejects bad shapes', () => {
+    for (const bad of [{ windowDays: -1 }, { windowDays: 'x' }, { spaces: {} }, { spaces: [{}] },
+        { spaces: [{ projects: [{ name: 'x' }] }] }, { spaces: [{ projects: [{ repo: 'x' }] }] }, { spaces: [{ projects: [{ project: 'x/4' }] }] }]) {
+        assert.throws(() => normalizeSettings(bad), undefined, JSON.stringify(bad));
+    }
+});
+test('store: missing or broken settings load as defaults', () => {
+    const storage = fakeStorage({ juggler_settings: '{oops' });
+    assert.equal(createSettingsStore(storage).load().windowDays, 7);
+    assert.equal(createSettingsStore(fakeStorage()).exists(), false);
+});
+
+section('capture');
+test('title, project and time in any order', () => {
+    const got = parseCapture('Fix #stew the gate !fri', PROJECTS, TODAY);
+    assert.deepEqual(got, { title: 'Fix the gate', project: ATLAS, when: '2026-12-25', ambiguous: [] });
+});
+test('plain words and unknown marks stay in the title', () => {
+    const got = parseCapture('decide what to do next #42 !wow', PROJECTS, TODAY);
+    assert.deepEqual(got, { title: 'decide what to do next #42 !wow', project: null, when: '', ambiguous: [] });
+});
+test('a # that fits several projects is reported, not guessed', () => {
+    const got = parseCapture('map it #atlas', PROJECTS, TODAY);
+    assert.equal(got.project, null);
+    assert.deepEqual(got.ambiguous, [ATLAS, FIRE]);
+});
+test('a tag or exact name beats a partial match', () => {
+    assert.deepEqual(matchProjects('atlas', [ATLAS, { ...FIRE, tag: 'atlas' }]), [{ ...FIRE, tag: 'atlas' }]);
+    assert.deepEqual(matchProjects('home', PROJECTS), [LIFE]);
+    assert.deepEqual(matchProjects('stewardship-atlas', PROJECTS), [ATLAS]);
+});
+test('issue links and references', () => {
+    assert.deepEqual(parseIssueRef('https://github.com/a/b.c/issues/12#issuecomment-1'), { repo: 'a/b.c', number: 12 });
+    assert.deepEqual(parseIssueRef('a/b#3'), { repo: 'a/b', number: 3 });
+    for (const t of ['fix a/b#3 now', 'https://github.com/a/b/pull/3', '']) assert.equal(parseIssueRef(t), null);
+});
+
+section('views');
+const issue = (id, when, extra = {}) => ({ id, kind: 'issue', title: id, when, repo: 'scs/internal', epic: null, projectPaths: [ATLAS.project], ...extra });
+const ids = (list) => list.map(i => i.id);
+test('Next: dated within the window first, overdue on top, then undated in plan order', () => {
+    const items = [issue('n1', 'next'), issue('d7', '2026-12-27'), issue('d8', '2026-12-28'), issue('late', '2026-12-01'), issue('s', 'someday'), issue('n2', 'next')];
+    const v = buildViews(items, { today: TODAY, windowDays: 7 });
+    assert.deepEqual(ids(v.next), ['late', 'd7', 'n1', 'n2']);
+    assert.deepEqual(ids(v.upcoming), ['d8']);
+    assert.deepEqual(ids(v.someday), ['s']);
+});
+test('the window is configurable; 0 means due today or overdue', () => {
+    const items = [issue('today', TODAY), issue('tomorrow', '2026-12-21')];
+    assert.deepEqual(ids(buildViews(items, { today: TODAY, windowDays: 0 }).next), ['today']);
+});
+test('every item is in exactly one of next, upcoming and someday; drafts are also in the inbox', () => {
+    const items = [issue('a', 'next'), { id: 'draft', kind: 'draft', title: 'd', when: 'next' }, issue('b', 'someday'), issue('c', '2030-01-01')];
+    const v = buildViews(items, { today: TODAY, windowDays: 7 });
+    assert.deepEqual([...ids(v.next), ...ids(v.upcoming), ...ids(v.someday)].sort(), ['a', 'b', 'c', 'draft']);
+    assert.deepEqual(ids(v.inbox), ['draft']);
+});
+test('groups by space, project and epic; unlisted ones go to Other', () => {
+    const epic = { id: 'E', title: 'LIDAR' };
+    const got = groupByProject([issue('x', 'next', { epic }), issue('y', 'next'), issue('z', 'next', { repo: 'me/juggler', projectPaths: [] }),
+        issue('o', 'next', { repo: 'q/r', projectPaths: [] })], SETTINGS);
+    assert.deepEqual(got.map(s => [s.space, s.projects.map(p => [p.name, p.groups.map(g => [g.epic?.title ?? null, ids(g.items)])])]), [
+        ['Work', [['Stewardship Atlas', [[null, ['y']], ['LIDAR', ['x']]]]]],
+        ['Life', [['Personal', [[null, ['z']]]]]],
+        ['Other', [['q/r', [[null, ['o']]]]]],
+    ]);
+});
+
+section('store');
+test('recent changes survive a list that does not show them yet, then expire', () => {
+    let t = 1000000;
+    const store = createItemStore({ storage: fakeStorage(), now: () => t });
+    store.setLoaded([issue('a', 'next'), issue('b', 'next')]);
+    store.put(issue('new', 'next'));
+    store.put(issue('a', 'someday'));
+    store.remove('b');
+    t += 3000;
+    store.setLoaded([issue('a', 'next'), issue('b', 'next')]);
+    assert.deepEqual(store.items().map(i => [i.id, i.when]), [['a', 'someday'], ['new', 'next']]);
+    t += RECENT_MS;
+    store.setLoaded([issue('b', 'next')]);
+    assert.deepEqual(ids(store.items()), ['b']);
+});
+test('the list is there on the next visit', () => {
+    const storage = fakeStorage();
+    createItemStore({ storage }).put(issue('a', 'next'));
+    assert.deepEqual(ids(createItemStore({ storage }).items()), ['a']);
+    assert.deepEqual(createItemStore({ storage: fakeStorage({ juggler_cache: 'junk' }) }).items(), []);
+});
+
+section('timer');
+test('survives a reload and stops once', () => {
+    let t = 0;
+    const storage = fakeStorage();
+    createTimer({ storage, now: () => t }).start({ itemId: 'a', issueId: 'I', label: 'r/r#1 a', title: 'a' });
+    t = 1800000;
+    const reloaded = createTimer({ storage, now: () => t });
+    assert.throws(() => reloaded.start({ itemId: 'b' }));
+    assert.equal(reloaded.elapsedMs(), 1800000);
+    assert.equal(reloaded.stop().hours, 0.5);
+    assert.equal(reloaded.stop(), null);
+});
+
+section('pomodorify import');
+test('finds issues with new hours, ignores local tasks, and stays quiet once seen', () => {
+    const totals = { 'a/b#3 Fix it': 1, 'Reading': 2, 'a/b#4': 1 };
+    const imports = createPomodorifyImport({ getTotals: () => totals, storage: fakeStorage() });
+    assert.deepEqual(imports.newIssues().map(i => [i.repo, i.number]), [['a/b', 3], ['a/b', 4]]);
+    for (const i of imports.newIssues()) imports.markSeen(i.label);
+    assert.deepEqual(imports.newIssues(), []);
+    totals['a/b#3 Fix it'] = 1.5;
+    assert.deepEqual(imports.newIssues().map(i => i.number), [3]);
+});
+
+section('plan api');
+const CONTENT = { __typename: 'Issue', id: 'I1', number: 7, title: 'T', url: 'u', state: 'OPEN', repository: { nameWithOwner: 'scs/internal' }, parent: null, labels: { nodes: [] }, projectItems: { nodes: [{ project: { resourcePath: '/orgs/scs/projects/4' } }] } };
+const PLAN = { id: 'P', whenField: 'F' };
+
+// Replies to each GraphQL call by the first matching substring, and records the calls.
+function fakeGithub(replies) {
+    const calls = [];
+    return {
+        calls,
+        graphql: async (query, variables = {}) => {
+            const hit = Object.keys(replies).find(k => query.includes(k));
+            assert.ok(hit, `unexpected query: ${query}`);
+            calls.push([hit, variables]);
+            const reply = replies[hit];
+            if (reply instanceof Error) throw reply;
+            return typeof reply === 'function' ? reply(variables) : reply;
+        },
+    };
+}
+test('deadline: issue field, then project field, then milestone', () => {
+    const field = { issueFieldValues: { nodes: [{}, { value: '2027-01-01', field: { name: 'Start date' } }, { value: '2027-02-01', field: { name: 'Target date' } }] } };
+    const project = { projectItems: { nodes: [{ fieldValues: { nodes: [{ date: '2027-03-01', field: { name: 'End date' } }] } }] } };
+    const milestone = { milestone: { dueOn: '2027-04-01T00:00:00Z' } };
+    assert.equal(issueDeadline({ ...field, ...project, ...milestone }), '2027-02-01');
+    assert.equal(issueDeadline({ ...project, ...milestone }), '2027-03-01');
+    assert.equal(issueDeadline(milestone), '2027-04-01');
+    assert.equal(issueDeadline({ issueFieldValues: null, milestone: null }), '');
+});
+test('loadItems follows pages and leaves out closed issues and pull requests', async () => {
+    const page = (nodes, next) => ({ node: { items: { nodes, pageInfo: { hasNextPage: Boolean(next), endCursor: next } } } });
+    const gh = fakeGithub({ 'items(first: 100': ({ after }) => (after ? page([{ id: 'c', content: CONTENT, fieldValueByName: { text: 'next' } }])
+        : page([{ id: 'a', content: { __typename: 'DraftIssue', title: 'd' }, fieldValueByName: null },
+            { id: 'b', content: { ...CONTENT, state: 'CLOSED' } }, { id: 'pr', content: { __typename: 'PullRequest' } }, { id: 'x', content: null }], 'cur')) });
+    const items = await createPlanApi(gh).loadItems(PLAN);
+    assert.deepEqual(items.map(i => [i.id, i.kind, i.when]), [['a', 'draft', 'someday'], ['c', 'issue', 'next']]);
+    assert.deepEqual(items[1].projectPaths, ['orgs/scs/projects/4']);
+});
+test('pullIn: an existing deadline wins, else the chosen list', async () => {
+    const gh = fakeGithub({ addProjectV2ItemById: { addProjectV2ItemById: { item: { id: 'it' } } }, updateProjectV2ItemFieldValue: {} });
+    const api = createPlanApi(gh);
+    assert.equal((await api.pullIn(PLAN, CONTENT, 'someday')).when, 'someday');
+    assert.equal((await api.pullIn(PLAN, { ...CONTENT, milestone: { dueOn: '2027-04-01T00:00:00Z' } }, 'next')).when, '2027-04-01');
+    assert.equal(gh.calls.at(-1)[1].v, '2027-04-01');
+});
+test('triage reports the new issue even if filing it under the project fails', async () => {
+    const gh = fakeGithub({
+        'repository(owner': { repository: { id: 'R' } },
+        convertProjectV2DraftIssueItemToIssue: { convertProjectV2DraftIssueItemToIssue: { item: { id: 'it', content: { ...CONTENT, projectItems: { nodes: [] } } } } },
+        'organization(login': new Error('no access'),
+    });
+    const seen = [];
+    const draft = toItem('it', { __typename: 'DraftIssue', title: 'T' }, '2027-01-15');
+    await assert.rejects(createPlanApi(gh).triage(draft, ATLAS, null, i => seen.push(i)), /no access/);
+    assert.deepEqual(seen.map(i => [i.id, i.kind, i.when]), [['it', 'issue', '2027-01-15']]);
+});
+test('getPlan ignores closed and similar titles; a missing When field is added', async () => {
+    const reply = (nodes) => fakeGithub({ 'viewer { projectsV2': { viewer: { projectsV2: { nodes } } }, createProjectV2Field: { createProjectV2Field: { projectV2Field: { id: 'F2' } } } });
+    assert.equal(await createPlanApi(reply([{ title: PLAN_TITLE, closed: true }, { title: `${PLAN_TITLE} 2` }])).getPlan(), null);
+    assert.deepEqual(await createPlanApi(reply([{ id: 'P', url: 'u', title: PLAN_TITLE, closed: false, fields: { nodes: [{ id: 'T', name: 'Title' }, {}] } }])).getPlan(), { id: 'P', url: 'u', whenField: 'F2' });
+});
+test('done closes an issue and archives a draft', async () => {
+    const gh = fakeGithub({ closeIssue: {}, archiveProjectV2Item: {} });
+    const api = createPlanApi(gh);
+    await api.complete(PLAN, toItem('it', CONTENT, 'next'));
+    await api.complete(PLAN, toItem('dr', { __typename: 'DraftIssue', title: 'd' }, 'next'));
+    assert.deepEqual(gh.calls, [['closeIssue', { i: 'I1' }], ['archiveProjectV2Item', { p: 'P', i: 'dr' }]]);
+});
+
+for (const run of pending) await run();
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

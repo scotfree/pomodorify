@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Juggler</title>
+    <link rel="icon" type="image/png" href="art/icon.png">
+    <link rel="apple-touch-icon" href="art/icon.png">
+    <link rel="stylesheet" href="../style.css">
+    <link rel="stylesheet" href="juggler.css">
+</head>
+<body>
+    <div id="bg"></div>
+    <div class="container">
+        <header class="brand">
+            <img class="logo" src="art/icon.png" alt="">
+            <h1>Juggler</h1>
+        </header>
+
+        <!-- First run: a token, then My plan -->
+        <section class="panel" id="setup-screen" hidden>
+            <div id="setup-token">
+                <p>Your to-dos are GitHub issues. Paste a classic token with the repo, project and read:org scopes.
+                    It's kept in this browser and shared with Pomodorify.</p>
+                <form id="token-form" class="inline-row">
+                    <input type="password" id="token-input" autocomplete="off" placeholder="ghp_…" aria-label="GitHub token">
+                    <button>CONTINUE</button>
+                </form>
+            </div>
+            <div id="setup-plan">
+                <p>Juggler keeps your list in a private GitHub project called "Juggler: My plan". You don't have one yet.</p>
+                <button id="create-plan-button">CREATE IT</button>
+            </div>
+        </section>
+
+        <div id="home-screen" hidden>
+            <section class="panel" id="now-panel" hidden>
+                <p id="now-title"></p>
+                <p id="now-clock"></p>
+                <button id="now-stop-button" class="danger-button">STOP</button>
+            </section>
+
+            <section class="panel">
+                <form id="capture-form">
+                    <input id="capture-input" autocomplete="off" aria-label="New to-do" placeholder="New to-do  #project  !fri">
+                    <div class="when-row" id="capture-when"></div>
+                    <p class="note" id="capture-preview"></p>
+                    <div class="button-row">
+                        <button id="capture-button">ADD</button>
+                        <button type="button" id="pull-button" class="list-button">FROM GITHUB</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="panel">
+                <nav class="tabs" id="tabs">
+                    <button data-view="next">Next</button>
+                    <button data-view="inbox">Inbox</button>
+                    <button data-view="someday">Someday</button>
+                    <button data-view="projects">Projects</button>
+                </nav>
+                <div id="list"></div>
+            </section>
+
+            <div class="button-row footer-row">
+                <button id="refresh-button" class="quiet-button">REFRESH</button>
+                <button id="settings-button" class="quiet-button">SETTINGS</button>
+            </div>
+        </div>
+
+        <p class="note" id="status" role="status"></p>
+    </div>
+
+    <dialog class="popup" id="item-popup">
+        <h2 id="item-title"></h2>
+        <p class="note" id="item-info"></p>
+        <div class="when-row" id="item-when"></div>
+        <form id="triage-form">
+            <select id="triage-project" aria-label="Project"></select>
+            <select id="triage-epic" aria-label="Epic"></select>
+            <p class="note" id="triage-note"></p>
+            <button>MAKE IT AN ISSUE</button>
+        </form>
+        <div class="button-row">
+            <button id="item-start-button">START</button>
+            <button id="item-done-button" class="list-button">DONE</button>
+            <button id="item-remove-button" class="danger-button">REMOVE</button>
+        </div>
+        <p class="note" id="item-remove-note"></p>
+    </dialog>
+
+    <dialog class="popup" id="pull-popup">
+        <h2>From GitHub</h2>
+        <form id="pull-form" class="inline-row">
+            <input id="pull-input" autocomplete="off" aria-label="Issue link or search" placeholder="Issue link, or words to search">
+            <button>FIND</button>
+        </form>
+        <p class="note">An issue that already has a deadline keeps it. Otherwise it goes to the list you pick.</p>
+        <div id="pull-results"></div>
+    </dialog>
+
+    <dialog class="popup" id="settings-popup">
+        <h2>Settings</h2>
+        <form id="settings-form">
+            <label for="settings-window">Dated to-dos join Next this many days ahead</label>
+            <input type="number" id="settings-window" min="0" step="1">
+            <label for="settings-spaces">Spaces and projects</label>
+            <textarea id="settings-spaces" rows="14" spellcheck="false"></textarea>
+            <p class="note">Each project needs a GitHub "project", a "repo" for its new to-dos, or both. An optional "tag" is a short name to type after #.</p>
+            <p class="note" id="settings-error"></p>
+            <div class="button-row">
+                <button>SAVE</button>
+                <button type="button" id="suggest-button" class="list-button">READ FROM GITHUB</button>
+                <button type="button" id="forget-token-button" class="danger-button">FORGET TOKEN</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script type="module" src="juggler.js"></script>
+</body>
+</html>

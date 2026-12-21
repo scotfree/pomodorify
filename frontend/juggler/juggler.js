@@ -1,0 +1,526 @@
+// Juggler's UI. The logic is in the modules imported here; this file wires it to
+// the page. GitHub access, loggers and the clock format come read-only from ../track/.
+
+import { formatClock } from '../track/session.js';
+import { createGithubSettings } from '../track/github/settings.js';
+import { createGithubApi } from '../track/github/api.js';
+import { issueLabel } from '../track/github/picker.js';
+import { createLocalLogger } from '../track/loggers/local.js';
+import { createGithubLogger } from '../track/loggers/github.js';
+import { NEXT, SOMEDAY, localDay, isDay, daysUntil, formatWhen } from './when.js';
+import { createSettingsStore, allProjects, projectKey } from './settings.js';
+import { parseCapture, parseIssueRef } from './capture.js';
+import { buildViews, groupByProject, projectOf } from './views.js';
+import { createItemStore } from './store.js';
+import { createTimer } from './timer.js';
+import { createPomodorifyImport } from './pomodorify-import.js';
+import { createPlanApi } from './plan-api.js';
+
+const $ = (id) => document.getElementById(id);
+const PLAN_KEY = 'juggler_plan';
+const STALE_MS = 60000;      // coming back to the tab reloads a list older than this
+const LONG_HOURS = 4;        // Stop asks how much to log beyond this
+
+const githubSettings = createGithubSettings();
+const github = createGithubApi(githubSettings.getToken);
+const planApi = createPlanApi(github);
+const githubLogger = createGithubLogger({ api: github, getFieldNames: githubSettings.getFieldNames });
+const localLogger = createLocalLogger();
+const settingsStore = createSettingsStore();
+const store = createItemStore();
+const timer = createTimer();
+const pomodorify = createPomodorifyImport({ getTotals: localLogger.getTotals });
+
+let settings = settingsStore.load();
+let plan = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null');
+let view = 'next';
+let captureWhen = NEXT;      // the button chosen; a typed !time wins over it
+let openItemId = null;
+let loadedAt = 0;
+let loading = null;
+let leaving = false;         // the page is closing, which makes requests look failed
+
+// --- small helpers ---
+
+function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+}
+
+const setStatus = (text) => { $('status').textContent = text; };
+
+// What to tell the user. An expired or wrong token fails every request with a
+// 401, so that also brings back the token field.
+function explain(error) {
+    if (!/: 401$/.test(error.message)) return error.message;
+    $('setup-screen').hidden = false;
+    $('setup-token').hidden = false;
+    $('setup-plan').hidden = true;
+    return 'your GitHub token has expired or is invalid. Paste a new one at the top of the page.';
+}
+
+// Runs something that talks to GitHub, reporting a failure. Returns whether it worked.
+async function attempt(what, fn) {
+    try {
+        await fn();
+        return true;
+    } catch (error) {
+        console.error(error);
+        setStatus(`${what} failed: ${explain(error)}`);
+        return false;
+    }
+}
+
+// Buttons are off while their action runs, so a double click can't do it twice.
+async function busy(button, fn) {
+    button.disabled = true;
+    try {
+        return await fn();
+    } finally {
+        button.disabled = false;
+    }
+}
+
+// Next / Someday / date picker. getWhen returns the current value.
+function renderWhenRow(row, when, onPick) {
+    const choice = (value, label) => el('button', {
+        type: 'button', textContent: label, className: when === value ? 'on' : '', onclick: () => onPick(value),
+    });
+    row.replaceChildren(
+        choice(NEXT, 'Next'),
+        choice(SOMEDAY, 'Someday'),
+        el('input', {
+            type: 'date', value: isDay(when) ? when : '', className: isDay(when) ? 'on' : '', ariaLabel: 'Date',
+            onchange: (e) => { if (isDay(e.target.value)) onPick(e.target.value); },
+        }),
+    );
+}
+
+// --- setup and loading ---
+
+function showScreen() {
+    const ready = Boolean(githubSettings.getToken() && plan);
+    $('setup-screen').hidden = ready;
+    $('home-screen').hidden = !ready;
+    $('setup-token').hidden = Boolean(githubSettings.getToken());
+    $('setup-plan').hidden = !githubSettings.getToken();
+}
+
+function setPlan(found) {
+    plan = found;
+    localStorage.setItem(PLAN_KEY, JSON.stringify(plan));
+}
+
+async function connect() {
+    if (!githubSettings.getToken()) return showScreen();
+    if (!plan) {
+        $('setup-screen').hidden = true;  // don't offer to create a plan before looking for one
+        setStatus('Looking for your plan on GitHub…');
+        const ok = await attempt('Connecting to GitHub', async () => {
+            const found = await planApi.getPlan();
+            if (found) setPlan(found);
+        });
+        if (!ok) return;
+        setStatus('');
+    }
+    showScreen();
+    if (!plan) return;
+    render();
+    if (!settingsStore.exists()) await attempt('Reading your projects', suggestSettings);
+    await refresh();
+}
+
+async function suggestSettings() {
+    settings = settingsStore.save({ windowDays: settings.windowDays, spaces: await planApi.suggestSpaces() });
+    render();
+}
+
+function refresh() {
+    loading ??= load().finally(() => { loading = null; });
+    return loading;
+}
+
+async function load() {
+    setStatus('Loading…');
+    const startedAt = Date.now();
+    const ok = await attempt('Loading (showing the last saved list)', async () => {
+        store.setLoaded(await planApi.loadItems(plan), startedAt);
+        loadedAt = Date.now();
+    });
+    render();
+    if (!ok) return;
+    setStatus('');
+    await importFromPomodorify();
+    if (githubLogger.pendingCount() > 0) await githubLogger.retryPending();
+}
+
+// Issues timed in Pomodorify join Juggler: on their own deadline, else Someday.
+async function importFromPomodorify() {
+    const added = [];
+    for (const found of pomodorify.newIssues()) {
+        const known = store.items().some(i => i.repo === found.repo && i.number === found.number);
+        const ok = known || await attempt(`Adding ${found.repo}#${found.number}`, async () => {
+            const issue = await planApi.getIssue(found);
+            if (issue?.state !== 'OPEN') return;
+            store.put(await planApi.pullIn(plan, issue, SOMEDAY));
+            added.push(issue.title);
+        });
+        if (ok) pomodorify.markSeen(found.label);
+    }
+    if (added.length === 0) return;
+    render();
+    setStatus(`Added from Pomodorify: ${added.join(', ')}`);
+}
+
+// --- lists ---
+
+function todoRow(item, today) {
+    const project = projectOf(item, allProjects(settings));
+    const place = item.kind === 'draft' ? 'Inbox' : project?.name ?? item.repo;
+    const late = isDay(item.when) && daysUntil(item.when, today) < 0;
+    return el('div', { className: 'todo' },
+        el('button', { className: 'check', title: 'Done', ariaLabel: `Done: ${item.title}`, onclick: (e) => busy(e.target, () => complete(item)) }),
+        el('button', { className: 'open', onclick: () => openItem(item.id) },
+            item.title,
+            el('span', { className: 'meta' },
+                el('span', { className: late ? 'late' : '', textContent: formatWhen(item.when, today) }),
+                ['', place, item.epic?.title, ...(item.labels ?? []).map(l => `#${l}`)].filter(t => t != null).join(' · '))),
+        el('button', { className: 'go', textContent: '▶\uFE0E', title: 'Start timer', ariaLabel: `Start: ${item.title}`, onclick: () => startTimer(item) }),
+    );
+}
+
+function render() {
+    const today = localDay();
+    const items = store.items();
+    const views = buildViews(items, { today, windowDays: settings.windowDays });
+    const rows = (list) => list.map(i => todoRow(i, today));
+    const empty = (text) => el('p', { className: 'note', textContent: text });
+    const heading = (tag, text, className = '') => el(tag, { textContent: text, className });
+
+    for (const tab of $('tabs').children) {
+        tab.classList.toggle('on', tab.dataset.view === view);
+        if (tab.dataset.view === 'inbox') tab.textContent = views.inbox.length > 0 ? `Inbox ${views.inbox.length}` : 'Inbox';
+    }
+
+    let content;
+    if (view === 'next') {
+        content = views.next.length > 0 ? rows(views.next) : [empty('Nothing on your list.')];
+        if (views.upcoming.length > 0) content.push(heading('h3', 'Upcoming'), ...rows(views.upcoming));
+    } else if (view === 'inbox') {
+        content = views.inbox.length > 0 ? rows(views.inbox) : [empty('Everything has a project.')];
+    } else if (view === 'someday') {
+        content = views.someday.length > 0 ? rows(views.someday) : [empty('Nothing parked.')];
+    } else {
+        content = groupByProject(items, settings).flatMap(({ space, projects }) => [
+            heading('h3', space, 'space'),
+            ...projects.flatMap(({ name, groups }) => [
+                heading('h3', name),
+                ...groups.flatMap(g => [...(g.epic ? [heading('h4', g.epic.title)] : []), ...rows(g.items)]),
+            ]),
+        ]);
+        if (content.length === 0) content = [empty('No to-dos in a project yet.')];
+    }
+    $('list').replaceChildren(...content);
+    renderCapture();
+    renderTimer();
+}
+
+// --- capture ---
+
+const parsedCapture = () => parseCapture($('capture-input').value, allProjects(settings), localDay());
+
+function renderCapture() {
+    const { title, project, when, ambiguous } = parsedCapture();
+    renderWhenRow($('capture-when'), when || captureWhen, (value) => { captureWhen = value; renderCapture(); });
+    let place = 'Inbox';
+    if (project) place = project.repo ? `new issue in ${project.repo} (${project.name})` : `Inbox: ${project.name} has no repo in Settings`;
+    else if (ambiguous.length > 0) place = `Inbox: # fits ${ambiguous.map(p => p.name).join(', ')}`;
+    $('capture-preview').textContent = title ? `${formatWhen(when || captureWhen, localDay())} → ${place}` : '';
+}
+
+async function capture(event) {
+    event.preventDefault();
+    const { title, project, when } = parsedCapture();
+    if (!title) return;
+    await busy($('capture-button'), async () => {
+        const saved = await attempt('Adding', async () => {
+            const draft = await planApi.addDraft(plan, title, when || captureWhen);
+            store.put(draft);
+            $('capture-input').value = '';
+            captureWhen = NEXT;
+            render();
+            if (project?.repo) await planApi.triage(draft, project, null, putAndRender);
+        });
+        if (saved) setStatus('');
+        render();
+    });
+    $('capture-input').focus();
+}
+
+function putAndRender(item) {
+    store.put(item);
+    render();
+}
+
+// --- one to-do ---
+
+function openItem(id) {
+    openItemId = id;
+    const item = store.get(id);
+    if (!item) return;
+    const isDraft = item.kind === 'draft';
+    $('item-title').textContent = item.title;
+    $('item-info').replaceChildren(isDraft ? 'Not in a project yet.'
+        : el('a', { href: item.url, target: '_blank', rel: 'noopener', textContent: `${item.repo}#${item.number}` }));
+    renderWhenRow($('item-when'), item.when, (when) => changeWhen(store.get(id), when));
+    $('item-remove-note').textContent = isDraft ? 'Remove deletes this to-do.' : 'Remove takes it out of Juggler. The issue stays open on GitHub.';
+    $('triage-form').hidden = !isDraft;
+    if (isDraft) {
+        const usable = allProjects(settings).filter(p => p.repo);
+        $('triage-project').replaceChildren(new Option('Project', ''), ...usable.map(p => new Option(p.name, projectKey(p))));
+        loadEpics();
+    }
+    if (!$('item-popup').open) $('item-popup').showModal();
+}
+
+const triageProject = () => allProjects(settings).find(p => projectKey(p) === $('triage-project').value);
+
+// Epics are an issue type, which only org repos have.
+async function loadEpics() {
+    const entry = triageProject();
+    const select = $('triage-epic');
+    select.hidden = true;
+    select.replaceChildren(new Option('No epic', ''));
+    $('triage-note').textContent = entry ? `Creates an issue in ${entry.repo}.` : '';
+    if (!entry?.project.startsWith('orgs/')) return;
+    await attempt('Loading epics', async () => {
+        const epics = await github.listOrgEpics(entry.project.split('/')[1]);
+        if (triageProject() !== entry) return;  // another project was picked meanwhile
+        select.append(...epics.map(e => new Option(e.title, e.id)));
+        select.hidden = epics.length === 0;
+    });
+}
+
+async function triage(event) {
+    event.preventDefault();
+    const entry = triageProject();
+    if (!entry) return;
+    const item = store.get(openItemId);
+    const option = $('triage-epic').selectedOptions[0];
+    const epic = option?.value ? { id: option.value, title: option.text } : null;
+    await busy(event.submitter, () => attempt('Filing', () => planApi.triage(item, entry, epic, putAndRender)));
+    $('item-popup').close();
+}
+
+async function changeWhen(item, when) {
+    putAndRender({ ...item, when });
+    openItem(item.id);
+    const ok = await attempt('Changing When', () => planApi.setWhen(plan, item.id, when));
+    if (!ok && !leaving) putAndRender(item);
+}
+
+// Takes an item off the list at once, and puts it back if GitHub refuses.
+async function takeOff(what, item, action) {
+    store.remove(item.id);
+    render();
+    const ok = await attempt(what, () => action(plan, item));
+    if (!ok && !leaving) putAndRender(item);
+    return ok;
+}
+
+async function complete(item) {
+    if (timer.current()?.itemId === item.id) await stopTimer();
+    if (await takeOff('Marking it done', item, planApi.complete)) setStatus(`Done: ${item.title}`);
+}
+
+async function removeItem(item) {
+    if (item.kind === 'draft' && !confirm(`Delete "${item.title}"?`)) return;
+    $('item-popup').close();
+    await takeOff('Removing', item, planApi.remove);
+}
+
+// --- timer ---
+
+function renderTimer() {
+    const running = timer.current();
+    $('now-panel').hidden = !running;
+    if (!running) return;
+    $('now-title').textContent = running.title;
+    $('now-clock').textContent = formatClock(timer.elapsedMs());
+}
+
+async function startTimer(item) {
+    if (timer.current()?.itemId === item.id) return;
+    if (timer.current()) await stopTimer();
+    timer.start({
+        itemId: item.id,
+        issueId: item.issueId ?? null,
+        label: item.kind === 'issue' ? issueLabel(item) : item.title,
+        title: item.title,
+    });
+    renderTimer();
+    $('now-panel').scrollIntoView({ block: 'nearest' });
+}
+
+// Hours to log. A very long run was probably forgotten, so it asks. null = keep running.
+function hoursToLog(hours) {
+    if (hours < LONG_HOURS) return hours;
+    const answer = prompt('That ran a long time. Hours to log (0 for none):', hours.toFixed(2));
+    if (answer === null) return null;
+    const typed = Number(answer);
+    return Number.isFinite(typed) && typed >= 0 ? typed : hours;
+}
+
+async function stopTimer() {
+    const hours = hoursToLog(timer.elapsedMs() / 3600000);
+    if (hours === null) return;
+    const stopped = timer.stop();
+    renderTimer();
+    if (!stopped || hours <= 0) return;
+    // The label can still be a draft's title: triage since the start gives it an issue.
+    const item = store.get(stopped.itemId);
+    const issueId = stopped.issueId ?? item?.issueId ?? null;
+    const label = !stopped.issueId && item?.issueId ? issueLabel(item) : stopped.label;
+    localLogger.addHours(label, hours);
+    if (issueId) {
+        pomodorify.markSeen(label);
+        const ok = await attempt('Logging to GitHub (it will be retried)', () => githubLogger.log(issueId, hours));
+        if (!ok) return;
+    }
+    setStatus(`Logged ${formatClock(hours * 3600000)} to ${stopped.title}`);
+}
+
+// --- pull in an existing issue ---
+
+const owners = () => [...new Set(allProjects(settings).flatMap(p => [p.repo.split('/')[0], p.project.split('/')[1]]).filter(Boolean))];
+
+async function findIssues(event) {
+    event.preventDefault();
+    const words = $('pull-input').value.trim();
+    if (!words) return;
+    const results = $('pull-results');
+    results.replaceChildren('Looking…');
+    try {
+        const ref = parseIssueRef(words);
+        const found = ref ? [{ ...ref, title: (await planApi.getIssue(ref)).title }] : await planApi.searchIssues(words, owners());
+        const isHere = (f) => store.items().some(i => i.repo === f.repo && i.number === f.number);
+        results.replaceChildren(...found.map(f => el('div', { className: 'todo' },
+            el('span', { className: 'open' }, f.title, el('span', { className: 'meta', textContent: `${f.repo}#${f.number}` })),
+            ...(isHere(f) ? ['Already here'] : [[SOMEDAY, 'Someday'], [NEXT, 'Next']].map(([when, label]) => el('button', {
+                className: 'pick', textContent: label, onclick: (e) => busy(e.target, () => pullIn(f, when, e.target.parentElement)),
+            }))))));
+        if (found.length === 0) results.replaceChildren('No open issues found.');
+    } catch (error) {
+        results.replaceChildren(`Search failed: ${explain(error)}`);
+    }
+}
+
+async function pullIn(found, fallback, row) {
+    const choices = row.querySelectorAll('.pick');
+    choices.forEach(b => { b.disabled = true; });
+    try {
+        const issue = await planApi.getIssue(found);
+        if (issue.state !== 'OPEN') throw new Error('that issue is closed');
+        const item = await planApi.pullIn(plan, issue, fallback);
+        putAndRender(item);
+        choices.forEach(b => b.remove());
+        row.append(`Added: ${formatWhen(item.when, localDay())}`);
+    } catch (error) {
+        choices.forEach(b => { b.disabled = false; });
+        row.querySelector('.meta').textContent = `Adding failed: ${explain(error)}`;
+    }
+}
+
+// --- settings ---
+
+function openSettings() {
+    $('settings-window').value = settings.windowDays;
+    $('settings-spaces').value = JSON.stringify(settings.spaces, null, 2);
+    $('settings-error').textContent = '';
+    if (!$('settings-popup').open) $('settings-popup').showModal();
+}
+
+function saveSettings(event) {
+    event.preventDefault();
+    try {
+        settings = settingsStore.save({
+            windowDays: $('settings-window').value,
+            spaces: JSON.parse($('settings-spaces').value || '[]'),
+        });
+        $('settings-popup').close();
+        render();
+    } catch (error) {
+        $('settings-error').textContent = `Not saved: ${error.message}`;
+    }
+}
+
+// Fills the box only; nothing changes until SAVE.
+async function suggestIntoBox() {
+    try {
+        $('settings-spaces').value = JSON.stringify(await planApi.suggestSpaces(), null, 2);
+        $('settings-error').textContent = 'Read from GitHub. SAVE replaces your current list with this.';
+    } catch (error) {
+        $('settings-error').textContent = `Reading failed: ${explain(error)}`;
+    }
+}
+
+function forgetToken() {
+    if (!confirm('Forget the GitHub token? Pomodorify uses the same one.')) return;
+    githubSettings.clearToken();
+    $('settings-popup').close();
+    showScreen();
+}
+
+// --- wiring ---
+
+$('token-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    githubSettings.setToken($('token-input').value);
+    $('token-input').value = '';
+    connect();
+});
+$('create-plan-button').addEventListener('click', (e) => busy(e.target, async () => {
+    if (await attempt('Creating your plan', async () => setPlan(await planApi.createPlan()))) await connect();
+}));
+$('capture-form').addEventListener('submit', capture);
+$('capture-input').addEventListener('input', renderCapture);
+$('pull-button').addEventListener('click', () => { $('pull-results').replaceChildren(); $('pull-popup').showModal(); });
+$('pull-form').addEventListener('submit', findIssues);
+$('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) { view = e.target.dataset.view; render(); } });
+$('refresh-button').addEventListener('click', refresh);
+$('settings-button').addEventListener('click', openSettings);
+$('settings-form').addEventListener('submit', saveSettings);
+$('suggest-button').addEventListener('click', (e) => busy(e.target, suggestIntoBox));
+$('forget-token-button').addEventListener('click', forgetToken);
+$('triage-form').addEventListener('submit', triage);
+$('triage-project').addEventListener('change', loadEpics);
+$('item-start-button').addEventListener('click', () => { $('item-popup').close(); startTimer(store.get(openItemId)); });
+$('item-done-button').addEventListener('click', () => { $('item-popup').close(); complete(store.get(openItemId)); });
+$('item-remove-button').addEventListener('click', () => removeItem(store.get(openItemId)));
+$('now-stop-button').addEventListener('click', stopTimer);
+
+// Popups close on a click outside (Esc is built in).
+for (const popup of document.querySelectorAll('dialog')) {
+    popup.addEventListener('click', (e) => {
+        const box = popup.getBoundingClientRect();
+        const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+        if (e.target === popup && outside) popup.close();
+    });
+}
+
+// "n" jumps to quick entry.
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'n' || e.metaKey || e.ctrlKey || e.altKey || !plan) return;
+    if (e.target.closest('input, textarea, select') || document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    $('capture-input').focus();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && plan && githubSettings.getToken() && Date.now() - loadedAt > STALE_MS) refresh();
+});
+window.addEventListener('pagehide', () => { leaving = true; });
+window.addEventListener('pageshow', () => { leaving = false; });
+setInterval(renderTimer, 1000);
+connect();

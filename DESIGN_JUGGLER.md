@@ -187,12 +187,25 @@ flowchart TD
     inbox --> popup["Click its title: to-do popup"]
     popup --> choose["Edit the description,<br>choose a project, maybe an epic"]
     choose --> make["MAKE IT AN ISSUE"] --> issue
+    popup -- "Project: New project…" --> newproj["New project popup:<br>name, space or New space…,<br>repo, GitHub project, tag"]
+    newproj -- "CREATE" --> chosen["Saved in Settings and chosen<br>in the Project list"] --> make
+    newproj -- "CANCEL" --> popup
     popup -- "Esc or click outside" --> saved["Description and When are saved.<br>A chosen project is not."]
     saved --> inbox
 ```
 
 Space is never asked for: it follows from the project. A line under the title says where ADD will
 put the to-do. An epic can only be chosen in the popup, not in quick entry.
+
+The popup's Project list is grouped by space. A project needs a repo to take new issues, so one
+without a repo isn't offered. **New project…** at the end opens a popup for a project that doesn't
+exist yet: its name, its space (or **New space…** and a name, since a new space starts with its first
+project), the repo for its issues, a GitHub project, and an optional tag. By default it creates a new
+GitHub project with the same name, owned by the repo's owner (an org's project is visible to the
+org) and linked to the repo. Juggler tells projects apart by their GitHub project, so two projects
+can share a repo. An existing GitHub project can be linked instead; it suggests the repo most of its
+issues are in. The project is saved in Settings and chosen, so MAKE IT AN ISSUE files the to-do
+there. Renaming or removing projects and spaces is still done in Settings.
 
 ### Pulling in an issue from GitHub
 
@@ -291,10 +304,12 @@ Not decided or built yet. Scot is using the app as it is first.
 - **No undo for DONE.** A completed draft can only be restored from the archived items of My plan on
   GitHub. Idea: an UNDO next to the "Done: …" message.
 - **Space and project are hard to see when adding.** `#project` skips the Inbox, but only the
-  placeholder text hints at it, and nothing says that Space follows from the project. Idea: a Project
-  dropdown in quick entry, grouped by space, starting at Inbox, and the same grouping in the to-do
-  popup. Open: one dropdown or a separate Space, whether to remember the last project, and whether to
-  offer epics there.
+  placeholder text hints at it. Idea: a Project dropdown in quick entry, grouped by space, starting at
+  Inbox, with the same New project… as the to-do popup (which has it since 2026-12-21). On hold:
+  Scot wants to use the popup's version first.
+- **Several quick drags, then closing the page, can lose the last move.** Moves are sent one at a
+  time, and a move still waiting its turn is dropped when the page closes. Seen in the browser test
+  when GitHub was slow (2026-12-21).
 
 ## Time tracking
 
@@ -347,8 +362,8 @@ any future user gets their own:
 Example values only. The real file lives in the user's private repo, never in this one.
 
 `project`, `repo` or both. A project can be only a repo. `tag` is an optional short name for
-`#`. In the prototype this is kept in the browser (`juggler_settings`), edited in Settings, and
-first filled in with your GitHub projects, all in one space. Spaces are your own grouping, not
+`#`. In the prototype this is kept in the browser (`juggler_settings`), edited in Settings (or added
+to with New project…, above), and first filled in with your GitHub projects, all in one space. Spaces are your own grouping, not
 tied to GitHub owners: one space can mix owners, and one owner's repos can be in several.
 
 ## Offline

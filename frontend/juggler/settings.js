@@ -48,6 +48,31 @@ export function addMissingProjects(spaces, projects, name) {
     return missing.length > 0 ? [...spaces, { name, projects: missing }] : spaces;
 }
 
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// Checks a new project before anything is created on GitHub. `space` is an existing
+// space's name, or newSpace a new one's. Returns a message, or '' if it's fine.
+export function checkNewProject(settings, { name, space, newSpace, repo }) {
+    if (!text(name)) return 'Give the project a name.';
+    if (!text(repo)) return 'Choose a repo for its issues.';
+    if (newSpace !== undefined) {
+        if (!text(newSpace)) return 'Give the new space a name.';
+        if (settings.spaces.some(s => same(s.name, text(newSpace)))) return `There's already a space called ${text(newSpace)}.`;
+        return '';
+    }
+    const home = settings.spaces.find(s => s.name === space);
+    if (!home) return 'Choose a space.';
+    if (home.projects.some(p => same(p.name, text(name)))) return `${home.name} already has a project called ${text(name)}.`;
+    return '';
+}
+
+// The settings with the project added at the end of its space, or of a new space
+// added at the end. The result still goes through save(), which checks the shape.
+export function withNewProject(settings, { space, newSpace, entry }) {
+    if (newSpace !== undefined) return { ...settings, spaces: [...settings.spaces, { name: text(newSpace), projects: [entry] }] };
+    return { ...settings, spaces: settings.spaces.map(s => (s.name === space ? { ...s, projects: [...s.projects, entry] } : s)) };
+}
+
 export function createSettingsStore(storage = globalThis.localStorage) {
     return {
         exists: () => storage.getItem(SETTINGS_KEY) !== null,

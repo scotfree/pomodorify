@@ -91,6 +91,23 @@
         <p class="note" id="item-remove-note"></p>
     </dialog>
 
+    <dialog class="popup" id="project-popup">
+        <h2>New project</h2>
+        <form id="project-form">
+            <input id="project-name" autocomplete="off" aria-label="Project name" placeholder="Name">
+            <select id="project-space" aria-label="Space"></select>
+            <input id="project-new-space" autocomplete="off" aria-label="New space name" placeholder="New space name" hidden>
+            <select id="project-repo" aria-label="Repo for its issues"></select>
+            <select id="project-github" aria-label="GitHub project"></select>
+            <input id="project-tag" autocomplete="off" aria-label="Tag" placeholder="Tag to type after # (optional)">
+            <p class="note" id="project-note"></p>
+            <div class="button-row">
+                <button type="button" id="project-cancel-button" class="quiet-button">CANCEL</button>
+                <button id="project-create-button">CREATE</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog class="popup" id="pull-popup">
         <h2>From GitHub</h2>
         <form id="pull-form">

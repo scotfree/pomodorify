@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { parseWhen, normalizeWhen, formatWhen, daysUntil, isDay, localDay } from '../frontend/juggler/when.js';
-import { normalizeSettings, createSettingsStore, addMissingProjects } from '../frontend/juggler/settings.js';
+import { normalizeSettings, createSettingsStore, addMissingProjects, checkNewProject, withNewProject } from '../frontend/juggler/settings.js';
 import { parseCapture, matchProjects, parseIssueRef } from '../frontend/juggler/capture.js';
 import { buildViews, groupByProject, afterIdFor } from '../frontend/juggler/views.js';
 import { createItemStore, RECENT_MS } from '../frontend/juggler/store.js';
@@ -433,6 +433,34 @@ test('createIssue sends the description, estimate and date together', async () =
     assert.deepEqual(await create(ORG_DATES, '2027-01-15'), ['Details', [2, '2027-01-15']]);
     assert.deepEqual(await create({}, '2027-01-15'), ['Details\n\nDue: 2027-01-15', [2]]);
     assert.deepEqual(await create(ORG_DATES, 'next'), ['Details', [2]]);
+});
+test('a new project needs a name and a repo, and a name its space does not have', () => {
+    const s = { windowDays: 7, spaces: [{ name: 'SCS', projects: [{ name: 'Internal', repo: 'o/a' }] }] };
+    const ok = { name: 'Fuels', space: 'SCS', repo: 'o/b' };
+    assert.equal(checkNewProject(s, ok), '');
+    assert.match(checkNewProject(s, { ...ok, name: ' ' }), /name/);
+    assert.match(checkNewProject(s, { ...ok, repo: '' }), /repo/);
+    assert.match(checkNewProject(s, { ...ok, name: 'internal' }), /already has/);
+    assert.match(checkNewProject(s, { ...ok, space: 'Nope' }), /space/);
+    assert.equal(checkNewProject(s, { name: 'Internal', newSpace: 'Life', repo: 'o/b' }), '');
+    assert.match(checkNewProject(s, { ...ok, newSpace: 'scs' }), /already a space/);
+    assert.match(checkNewProject(s, { ...ok, newSpace: '' }), /new space a name/);
+});
+test('a new project goes last in its space, or in a new space at the end', () => {
+    const s = { windowDays: 3, spaces: [{ name: 'A', projects: [{ name: 'x', repo: 'o/x' }] }, { name: 'B', projects: [] }] };
+    const entry = { name: 'y', project: 'users/me/projects/9', repo: 'o/y', tag: '' };
+    const store = createSettingsStore(fakeStorage());
+    const inA = store.save(withNewProject(s, { space: 'A', entry }));
+    assert.deepEqual(inA.spaces.map(x => x.projects.map(p => p.name)), [['x', 'y'], []]);
+    assert.equal(inA.windowDays, 3);
+    const inNew = store.save(withNewProject(s, { newSpace: ' C ', entry }));
+    assert.deepEqual(inNew.spaces.map(x => x.name), ['A', 'B', 'C']);
+    assert.deepEqual(inNew.spaces[2].projects, [entry]);
+});
+test("createProject makes a GitHub project for the repo's owner, linked to the repo", async () => {
+    const gh = fakeGithub({ 'repository(owner': { repository: { id: 'R', owner: { id: 'ORG' } } }, createProjectV2: { createProjectV2: { projectV2: { resourcePath: '/orgs/scs/projects/9' } } } });
+    assert.equal(await createPlanApi(gh).createProject('Fuels', 'scs/internal'), 'orgs/scs/projects/9');
+    assert.deepEqual(gh.calls.at(-1), ['createProjectV2', { o: 'ORG', t: 'Fuels', r: 'R' }]);
 });
 test('getPlan ignores closed and similar titles; a missing When field is added', async () => {
     const reply = (nodes) => fakeGithub({ 'viewer { projectsV2': { viewer: { projectsV2: { nodes } } }, createProjectV2Field: { createProjectV2Field: { projectV2Field: { id: 'F2' } } } });

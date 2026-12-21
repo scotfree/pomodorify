@@ -8,7 +8,7 @@ import { parseProjectChoice, projectValue } from '../track/github/picker.js';
 import { createLocalLogger } from '../track/loggers/local.js';
 import { createGithubLogger } from '../track/loggers/github.js';
 import { SOMEDAY, localDay, isDay, daysUntil, formatWhen } from './when.js';
-import { createSettingsStore, addMissingProjects, allProjects, projectKey } from './settings.js';
+import { createSettingsStore, addMissingProjects, allProjects, projectKey, checkNewProject, withNewProject } from './settings.js';
 import { parseCapture, parseIssueRef } from './capture.js';
 import { buildViews, groupByProject, projectOf, afterIdFor } from './views.js';
 import { createItemStore } from './store.js';
@@ -305,8 +305,7 @@ function openItem(id) {
     if (isDraft) {
         shownDescription = item.body ?? '';
         $('item-description').value = unsavedDescriptions.get(id) ?? shownDescription;
-        const usable = allProjects(settings).filter(p => p.repo);
-        $('triage-project').replaceChildren(new Option('Project', ''), ...usable.map(p => new Option(p.name, projectKey(p))));
+        fillTriageProjects('');
         loadEpics();
     }
     if (!$('item-popup').open) $('item-popup').showModal();
@@ -333,10 +332,22 @@ async function saveDescription() {
     return ok;
 }
 
+// Projects by space. One without a repo can't take new issues, so it isn't offered.
+function fillTriageProjects(selected) {
+    const groups = settings.spaces.filter(s => s.projects.some(p => p.repo)).map(s => {
+        const group = el('optgroup', { label: s.name });
+        group.append(...s.projects.filter(p => p.repo).map(p => new Option(p.name, projectKey(p))));
+        return group;
+    });
+    $('triage-project').replaceChildren(new Option('Project', ''), ...groups, new Option('New project…', NEW_PROJECT));
+    $('triage-project').value = selected;
+}
+
 const triageProject = () => allProjects(settings).find(p => projectKey(p) === $('triage-project').value);
 
 // Epics are an issue type, which only org repos have; a user's come back empty.
 async function loadEpics() {
+    if ($('triage-project').value === NEW_PROJECT) return openNewProject();
     const entry = triageProject();
     const select = $('triage-epic');
     select.hidden = true;
@@ -561,6 +572,105 @@ async function pullIn(event) {
     }
 }
 
+// --- new project (from the Inbox popup's Project list) ---
+
+const NEW_PROJECT = '__new_project';
+const NEW_SPACE = '__new_space';
+const CREATE_GITHUB_PROJECT = '__create';
+let projectChoices = null;  // { repos, projects }, read once per visit
+enhanceSelect($('project-repo'));
+enhanceSelect($('project-github'));
+
+const setProjectNote = (text) => { $('project-note').textContent = text; };
+
+async function openNewProject() {
+    const current = chooseSpace(settings, '', localStorage.getItem(SPACE_KEY));
+    for (const id of ['project-name', 'project-new-space', 'project-tag']) $(id).value = '';
+    $('project-space').replaceChildren(...settings.spaces.map(s => new Option(s.name, s.name)), new Option('New space…', NEW_SPACE));
+    $('project-space').value = current || NEW_SPACE;
+    showNewSpace();
+    setProjectNote('');
+    fillProjectChoices();
+    $('project-popup').showModal();
+    $('project-name').focus();
+    if (projectChoices) return;
+    setProjectNote('Loading repos and projects…');
+    try {
+        const [repos, projects] = await Promise.all([github.listRepos(), planApi.suggestProjects()]);
+        projectChoices = { repos, projects: projects.filter(p => p.project) };
+        setProjectNote('');
+        fillProjectChoices();
+    } catch (error) {
+        setProjectNote(`Loading failed: ${explain(error)}`);
+    }
+}
+
+function fillProjectChoices() {
+    const { repos = [], projects = [] } = projectChoices ?? {};
+    $('project-repo').replaceChildren(new Option('Repo for its issues', ''), ...repos.map(r => new Option(r.name, r.name)));
+    $('project-github').replaceChildren(new Option('New GitHub project, same name', CREATE_GITHUB_PROJECT),
+        ...projects.map(p => new Option(`Existing: ${p.name}`, p.project)));
+    for (const id of ['project-repo', 'project-github']) $(id).dispatchEvent(new Event('change'));
+}
+
+function showNewSpace() {
+    $('project-new-space').hidden = $('project-space').value !== NEW_SPACE;
+}
+
+// An existing GitHub project suggests the repo most of its issues are in.
+function onGithubProjectChange() {
+    const found = projectChoices?.projects.find(p => p.project === $('project-github').value);
+    if (found?.repo && !$('project-repo').value) {
+        $('project-repo').value = found.repo;
+        $('project-repo').dispatchEvent(new Event('change'));
+    }
+}
+
+async function createProject(event) {
+    event.preventDefault();
+    const isNewSpace = $('project-space').value === NEW_SPACE;
+    const choice = {
+        name: $('project-name').value.trim(),
+        repo: $('project-repo').value,
+        ...(isNewSpace ? { newSpace: $('project-new-space').value.trim() } : { space: $('project-space').value }),
+    };
+    const problem = checkNewProject(settings, choice);
+    if (problem) return setProjectNote(problem);
+    await busy($('project-create-button'), async () => {
+        const linked = $('project-github').value;
+        let project = linked;
+        if (linked === CREATE_GITHUB_PROJECT) {
+            setProjectNote('Creating the GitHub project…');
+            try {
+                project = await planApi.createProject(choice.name, choice.repo);
+            } catch (error) {
+                return setProjectNote(`Creating it failed: ${explain(error)}`);
+            }
+        }
+        const entry = { name: choice.name, tag: $('project-tag').value.trim(), project, repo: choice.repo };
+        try {
+            settings = settingsStore.save(withNewProject(settings, { ...choice, entry }));
+        } catch (error) {
+            return setProjectNote(`Not saved: ${error.message}`);
+        }
+        if (projectChoices && linked === CREATE_GITHUB_PROJECT) {
+            projectChoices.projects.push({ name: choice.name, project, repo: choice.repo });
+        }
+        $('project-popup').close();
+        fillTriageProjects(projectKey(entry));
+        loadEpics();
+        render();
+    });
+}
+
+// Closing without creating leaves the Inbox popup's Project list as it was.
+$('project-popup').addEventListener('close', () => {
+    if ($('triage-project').value === NEW_PROJECT) {
+        $('triage-project').value = '';
+        loadEpics();
+    }
+});
+
 // --- settings ---
 
 function openSettings() {
@@ -630,6 +740,10 @@ $('suggest-button').addEventListener('click', (e) => busy(e.target, suggestIntoB
 $('forget-token-button').addEventListener('click', forgetToken);
 $('triage-form').addEventListener('submit', triage);
 $('triage-project').addEventListener('change', loadEpics);
+$('project-form').addEventListener('submit', createProject);
+$('project-space').addEventListener('change', showNewSpace);
+$('project-github').addEventListener('change', onGithubProjectChange);
+$('project-cancel-button').addEventListener('click', () => $('project-popup').close());
 $('item-popup').addEventListener('close', saveDescription);
 $('item-start-button').addEventListener('click', () => { $('item-popup').close(); startTimer(store.get(openItemId)); });
 $('item-done-button').addEventListener('click', () => { $('item-popup').close(); complete(store.get(openItemId)); });

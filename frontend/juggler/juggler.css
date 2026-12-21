@@ -353,6 +353,7 @@ textarea.description {
 
 /* Room for the open dropdown and When menus, which a popup would otherwise cut off. */
 #pull-popup,
+#project-popup,
 #item-popup {
     overflow: visible;
 }

@@ -133,6 +133,17 @@ export function createPlanApi(github) {
         projectId,
         repoId,
 
+        // A new GitHub project owned by the repo's owner (an org or you), linked to the
+        // repo. Returns its path for the settings: 'orgs/x/projects/9'.
+        async createProject(title, repo) {
+            const [owner, name] = repo.split('/');
+            const data = await graphql('query($o: String!, $n: String!) { repository(owner: $o, name: $n) { id owner { id } } }', { o: owner, n: name });
+            const { id, owner: { id: ownerId } } = data.repository;
+            const made = await graphql(`mutation($o: ID!, $t: String!, $r: ID!) { createProjectV2(input: { ownerId: $o, title: $t, repositoryId: $r }) {
+                projectV2 { resourcePath } } }`, { o: ownerId, t: title, r: id });
+            return made.createProjectV2.projectV2.resourcePath.replace(/^\//, '');
+        },
+
         // My plan, or null if it hasn't been created.
         async getPlan() {
             const project = await findPlan();

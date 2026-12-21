@@ -135,14 +135,32 @@ triage.
 
 ## Time tracking
 
-- Any to-do has **Start**: a plain timer with no music. It uses the same session clock
-  (`track/session.js`) and GitHub logger as the track app and Spotless.
-- Pomodorify becomes one way of running that timer. The track and Spotless task
-  pickers list Next items first.
-- **Sessions are logged with their date**, not only added to a running total. Proposed
-  form: one comment per session, as in the existing comment fallback, while still
-  updating the hours field. That gives the invoice tool real date ranges and replaces
-  the "bill the increase since the last invoice" workaround (#32).
+There is one record of logged work, the **session log** (`juggler_sessions` in the browser), written
+by both ways of timing:
+
+```json
+{ "space": "SCS", "project": "internal", "task": "Generate new Sites dataset",
+  "issue": "Salmon-Creek-Systems/internal#246",
+  "start": "2026-12-20T16:35", "end": "2026-12-20T17:03", "hours": 0.46 }
+```
+
+One entry per session, each part in its own field. Totals, exports and (later) invoices are worked out
+from it, never stored separately, so there's no second format and no names with several facts packed
+into them. Times are local. `hours` is time played, so it can be less than end minus start. `issue` is
+empty for a task that isn't an issue. The names are the ones in use when the work was done.
+
+- **Start on a to-do**: a plain timer with no music.
+- **The track page** (`/juggler/track/index.html`): a copy of the track app that plays a playlist from
+  Spotify. It's for one space at a time, chosen at the bottom of the page (remembered) or with
+  `?space=SCS`. Its Project list is that space's projects, its Issue list all their open issues by
+  title, Juggler's own first. Timing an issue that isn't in Juggler adds it. Totals, Export and Clear
+  cover the current space.
+
+Either way an issue also gets its hours on GitHub, as before. The original track app, its data and
+Spotless are untouched: the copy starts empty, like a new user.
+
+Still to do: the invoice tool reading this log (#32), and getting it off the browser, so that
+sessions from different devices come together.
 
 ## Settings repo
 
@@ -183,7 +201,7 @@ Rudimentary, on purpose:
 ## Where it lives
 
 A third app in this repo, at `/juggler/index.html` (`frontend/juggler/`). The same
-origin means the same GitHub token and settings (`track_github_*`) and the same look.
+origin means it can use the GitHub token saved in the track app until it has its own.
 
 The same separation rules as the other apps apply. Juggler reads the platform-neutral
 track modules (`session.js`, `loggers/*`, `github/*`) read-only, and copies anything
@@ -214,7 +232,7 @@ Checked against GitHub on 2026-12-20:
 
 ## Not in the prototype
 
-The offline outbox, Apple Shortcut, bookmarklet, dated session logs, the settings repo, and moving an issue to another project or epic after triage.
+The offline outbox, Apple Shortcut, bookmarklet, syncing the session log, the settings repo, and moving an issue to another project or epic after triage.
 
 ## Options left open
 

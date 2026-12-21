@@ -4,7 +4,8 @@
 const TIMER_KEY = 'juggler_timer';
 
 // The running to-do is stored with the timer, so it can be logged even if the
-// item has since left the list. target: { itemId, issueId (null for a draft), label, title }.
+// item has since left the list. target: { itemId,
+// issueId (null for a draft), title, space, project, issue }.
 export function createTimer({ storage = globalThis.localStorage, now = () => Date.now() } = {}) {
     function read() {
         try {

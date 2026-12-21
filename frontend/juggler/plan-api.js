@@ -86,6 +86,12 @@ export function createPlanApi(github) {
         return data[owner].projectV2.id;
     }
 
+    async function repoId(repo) {
+        const [owner, name] = repo.split('/');
+        const data = await graphql('query($o: String!, $n: String!) { repository(owner: $o, name: $n) { id } }', { o: owner, n: name });
+        return data.repository.id;
+    }
+
     async function setWhen(plan, itemId, when) {
         await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $v: String!) {
             updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f, value: { text: $v } }) { clientMutationId } }`,
@@ -94,6 +100,8 @@ export function createPlanApi(github) {
 
     return {
         setWhen,
+        projectId,
+        repoId,
 
         // My plan, or null if it hasn't been created.
         async getPlan() {
@@ -142,11 +150,8 @@ export function createPlanApi(github) {
         // project and epic. The plan item and its When stay. onConverted is called as
         // soon as the issue exists, so a later failure doesn't lose track of it.
         async triage(item, entry, epic = null, onConverted = () => {}) {
-            const [owner, name] = entry.repo.split('/');
-            const { repository } = await graphql('query($o: String!, $n: String!) { repository(owner: $o, name: $n) { id } }',
-                { o: owner, n: name });
             const data = await graphql(`mutation($i: ID!, $r: ID!) { convertProjectV2DraftIssueItemToIssue(input: { itemId: $i, repositoryId: $r }) {
-                item { id content { __typename ... on Issue { ${ISSUE} } } } } }`, { i: item.id, r: repository.id });
+                item { id content { __typename ... on Issue { ${ISSUE} } } } } }`, { i: item.id, r: await repoId(entry.repo) });
             let issue = toItem(item.id, data.convertProjectV2DraftIssueItemToIssue.item.content, item.when);
             onConverted(issue);
             if (entry.project) {

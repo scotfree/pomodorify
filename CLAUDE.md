@@ -38,7 +38,7 @@ cd frontend && python3 -m http.server 8080
 
 Open `http://127.0.0.1:8080` (root) or `http://127.0.0.1:8080/track/index.html` (track) or `http://127.0.0.1:8080/spotless/index.html` (spotless). The redirect URI is auto-detected based on hostname. Use `127.0.0.1` not `localhost` — Spotify rejects `localhost` as insecure in the Developer Dashboard.
 
-Registered redirect URIs: `http://127.0.0.1:8080`, `https://pomodorifi.es`, `http://127.0.0.1:8080/track/index.html`, `https://pomodorifi.es/track/index.html`. Port 8080 is fixed by these, so check nothing else is bound to it (`lsof -nP -iTCP:8080 -sTCP:LISTEN`). Other projects' dev servers have used it.
+Registered redirect URIs: `http://127.0.0.1:8080`, `https://pomodorifi.es`, `http://127.0.0.1:8080/track/index.html`, `https://pomodorifi.es/track/index.html`, and for Juggler's track page `http://127.0.0.1:8080/juggler/track/index.html`, `https://pomodorifi.es/juggler/track/index.html`. Port 8080 is fixed by these, so check nothing else is bound to it (`lsof -nP -iTCP:8080 -sTCP:LISTEN`). Other projects' dev servers have used it.
 
 **Safari HTTPS-Only mode blocks the OAuth callback** (an `http://` redirect). To work around it, paste the failed callback URL into the address bar and accept the warning, or use Chrome. The fix is tracked in #11.
 
@@ -116,7 +116,9 @@ The UI matches Spotless's (same panels, playlist screen, popups, Now playing), a
 - `juggler.js`: the UI. `plan-api.js`: GitHub calls, on top of the track app's `createGithubApi` (its `graphql`). `when.js`: parsing and showing When. `capture.js`: quick entry (`#project`, `!when`). `views.js`: Next / Upcoming / Someday / Inbox and grouping by project. `settings.js`: `windowDays` and the spaces. `when-picker.js`: the When button and menu. `drag.js`: drag to sort (order = the item position in My plan, no rank field). `combo.js`: a copy of Spotless's. `timer.js`: the plain timer; its start time is stored, so only Stop ends it.
 - `store.js`: the cached list plus this browser's changes from the last minute, because GitHub takes a few seconds to list a new item.
 - `pomodorify-import.js`: pulls in issues timed in the track app or Spotless by reading `pomodorify_hours`.
-- Reads track modules read-only (`session.js`, `loggers/*`, `github/*`), like Spotless. Own keys are prefixed `juggler_`; hours, GitHub token and pending queue are the shared ones.
+- `session-log.js`: the one record of logged work (`juggler_sessions`: space, project, task, issue, start, end, hours per session), written by the timer and the track page. Totals and exports are computed from it. `space.js`: the current space (`juggler_space` or `?space=`) and where a to-do is logged.
+- `track/`: Juggler's track page (`/juggler/track/index.html`), a copy of the track app with its own Spotify login, playlists and session log. Copied files say so at the top; `picker.js` (issue names and order) is new. The original track app has no link to it.
+- Reads track modules read-only (`session.js`, `loggers/*`, `github/*`), like Spotless. Everything Juggler writes is prefixed `juggler_`: `storage.js` maps the GitHub modules' `track_github_*` keys to `juggler_github_*`, falling back to the track app's token and field names for reading only.
 
 ### Root app
 
@@ -173,6 +175,8 @@ Everything lives in a single `PomodorifyApp` class (`frontend/app.js`). The UI h
 - Juggler: existing GitHub issues don't appear by themselves. They're pulled in by hand or by being timed in Pomodorify, to Someday unless they have a deadline. Scot's rule
 - Juggler: Next is ranked freely by dragging. Dates only decide when an item joins it, so don't sort dated items to the top. New to-dos default to Someday, and When is one small button with a menu, not a row of buttons. Scot's choices
 - Juggler: spaces are defined only in its settings and never derived from GitHub owners
+- Juggler: logged work is a list of dated sessions with separate fields, not running totals under long names. Scot saw the totals and the invoice task files as two formats for the same thing. The invoice tool moves to it once the app settles
+- Juggler's track page is a separate copy that starts empty. The original track app and its data stay untouched (Scot's rule)
 - Juggler work goes straight to `main` (Scot wants the deploys). Anything that affects the other apps still needs a branch discussion
 - GitHub auth is a pasted classic PAT, because fine-grained tokens reportedly can't access user-owned Projects v2 (not verified)
 - Logging always records actual time played. There's no "undo / don't log" in v1; Clear plus the JSON export cover mistakes

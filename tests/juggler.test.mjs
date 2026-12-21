@@ -6,6 +6,11 @@ import { buildViews, groupByProject, afterIdFor } from '../frontend/juggler/view
 import { createItemStore, RECENT_MS } from '../frontend/juggler/store.js';
 import { createTimer } from '../frontend/juggler/timer.js';
 import { createPomodorifyImport } from '../frontend/juggler/pomodorify-import.js';
+import { createJugglerStorage } from '../frontend/juggler/storage.js';
+import { createSessionLog, totalsByTask, describeSessions, sessionsToCsv, sessionsToJson } from '../frontend/juggler/session-log.js';
+import { chooseSpace, projectsIn, placeOf } from '../frontend/juggler/space.js';
+import { issueNames, splitIssues } from '../frontend/juggler/track/picker.js';
+import { createGithubSettings } from '../frontend/track/github/settings.js';
 import { createPlanApi, issueDeadline, toItem, PLAN_TITLE } from '../frontend/juggler/plan-api.js';
 
 let passed = 0;
@@ -231,6 +236,90 @@ test('finds issues with new hours, ignores local tasks, and stays quiet once see
     assert.deepEqual(imports.newIssues(), []);
     totals['a/b#3 Fix it'] = 1.5;
     assert.deepEqual(imports.newIssues().map(i => i.number), [3]);
+});
+
+section('own storage');
+test("uses the track app's token until Juggler has its own, and never writes it", () => {
+    const raw = fakeStorage({ track_github_token: 'theirs', track_github_pending: '[1]' });
+    const storage = createJugglerStorage(raw);
+    const settings = createGithubSettings(storage);
+    assert.equal(settings.getToken(), 'theirs');
+    settings.setToken('mine');
+    assert.equal(settings.getToken(), 'mine');
+    settings.clearToken();
+    assert.equal(settings.getToken(), '');
+    assert.equal(storage.getItem('track_github_pending'), null);
+    storage.setItem('track_github_pending', '[2]');
+    storage.removeItem('track_github_pending');
+    assert.deepEqual(raw.data, { track_github_token: 'theirs', track_github_pending: '[1]', juggler_github_token: '' });
+});
+
+section('session log');
+const at = (h, m) => new Date(2026, 11, 20, h, m).getTime();
+const work = { space: 'SCS', project: 'internal', task: 'Sites', issue: 'scs/internal#246' };
+test('records a session with its parts and local times', () => {
+    const storage = fakeStorage();
+    createSessionLog(storage).add({ ...work, startMs: at(16, 35), endMs: at(17, 3), hours: 0.46 });
+    assert.deepEqual(createSessionLog(storage).list(), [{ ...work, start: '2026-12-20T16:35', end: '2026-12-20T17:03', hours: 0.46 }]);
+});
+test('ignores empty sessions and corrupt data; two open pages both keep their sessions', () => {
+    const storage = fakeStorage({ juggler_sessions: '{bad' });
+    const [a, b] = [createSessionLog(storage), createSessionLog(storage)];
+    a.add({ ...work, task: '', startMs: 0, endMs: 1, hours: 1 });
+    a.add({ ...work, startMs: 0, endMs: 1, hours: 0 });
+    assert.deepEqual(a.list(), []);
+    a.add({ ...work, startMs: 0, endMs: 1, hours: 1 });
+    b.add({ ...work, startMs: 0, endMs: 1, hours: 2 });
+    assert.equal(a.list().length, 2);
+});
+test('clearing a space leaves the others', () => {
+    const log = createSessionLog(fakeStorage());
+    for (const space of ['SCS', 'Personal']) log.add({ ...work, space, startMs: 0, endMs: 1, hours: 1 });
+    log.clearSpace('SCS');
+    assert.deepEqual(log.list().map(s => s.space), ['Personal']);
+    assert.deepEqual(log.inSpace('SCS'), []);
+});
+test('totals add up per task; a renamed issue is one task, same-named tasks are not', () => {
+    const s = (extra, hours) => ({ ...work, ...extra, hours });
+    const sessions = [s({ task: 'Old name' }, 1), s({}, 0.5), s({ issue: '' }, 2), s({ project: 'atlas', issue: 'scs/atlas#1' }, 4)];
+    assert.deepEqual(totalsByTask(sessions).map(t => [t.project, t.task, t.hours]), [['atlas', 'Sites', 4], ['internal', 'Sites', 1.5], ['internal', 'Sites', 2]]);
+    assert.equal(describeSessions(sessions), '7.50 h across 3 tasks');
+});
+test('exports one row per session', () => {
+    const session = { ...work, task: 'Fix "a", b', start: 'S', end: 'E', hours: 1.005 };
+    assert.equal(sessionsToCsv([session]).split('\r\n')[1], 'SCS,internal,"Fix ""a"", b",scs/internal#246,S,E,1.00');
+    assert.deepEqual(JSON.parse(sessionsToJson([session])), [session]);
+});
+
+section('space');
+test('URL, then remembered, then first; unknown names are ignored', () => {
+    assert.equal(chooseSpace(SETTINGS, 'life', 'Work'), 'Life');
+    assert.equal(chooseSpace(SETTINGS, null, 'Life'), 'Life');
+    assert.equal(chooseSpace(SETTINGS, 'nope', 'gone'), 'Work');
+    assert.equal(chooseSpace({ spaces: [] }, 'x', null), '');
+    assert.deepEqual(projectsIn(SETTINGS, 'Life'), [LIFE]);
+    assert.deepEqual(projectsIn(SETTINGS, ''), []);
+});
+test('where a to-do is logged', () => {
+    const both = { windowDays: 7, spaces: [{ name: 'A', projects: [LIFE] }, { name: 'B', projects: [LIFE] }] };
+    const mine = issue('x', 'next', { repo: 'me/juggler', projectPaths: [] });
+    assert.deepEqual(placeOf(mine, SETTINGS, 'Work'), { space: 'Life', project: 'Personal' });
+    assert.deepEqual(placeOf(mine, both, 'B'), { space: 'B', project: 'Personal' });
+    assert.deepEqual(placeOf({ kind: 'draft' }, SETTINGS, 'Life'), { space: 'Life', project: '' });
+    assert.deepEqual(placeOf(issue('y', 'next', { repo: 'q/r', projectPaths: [] }), SETTINGS, 'Life'), { space: '', project: 'r' });
+});
+
+section('track page picker');
+test('issue names are titles, made unique only when needed', () => {
+    const i = (id, title, number, repo = 'o/a') => ({ id, title, number, repo });
+    const names = issueNames([i('1', 'Solo', 1), i('2', 'Twin', 2), i('3', 'twin', 3), i('4', 'Trip', 4), i('5', 'Trip', 4, 'o/b')]);
+    assert.deepEqual([...names.values()], ['Solo', 'Twin #2', 'twin #3', 'Trip a#4', 'Trip b#4']);
+});
+test("Juggler's issues come first in list order, and every issue appears once", () => {
+    const issues = ['a', 'b', 'c', 'd'].map(id => ({ id }));
+    const items = [issue('1', 'someday', { issueId: 'a' }), issue('2', 'next', { issueId: 'c' }), issue('3', 'next', { issueId: 'gone' }), { id: '4', kind: 'draft', when: 'next' }];
+    const { mine, others } = splitIssues(issues, items, { today: TODAY, windowDays: 7 });
+    assert.deepEqual([ids(mine), ids(others)], [['c', 'a'], ['b', 'd']]);
 });
 
 section('plan api');

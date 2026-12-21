@@ -4,7 +4,7 @@
 import { formatClock } from '../track/session.js';
 import { createGithubSettings } from '../track/github/settings.js';
 import { createGithubApi } from '../track/github/api.js';
-import { issueLabel, parseProjectChoice, projectValue } from '../track/github/picker.js';
+import { parseProjectChoice, projectValue } from '../track/github/picker.js';
 import { createLocalLogger } from '../track/loggers/local.js';
 import { createGithubLogger } from '../track/loggers/github.js';
 import { SOMEDAY, localDay, isDay, daysUntil, formatWhen } from './when.js';
@@ -12,6 +12,9 @@ import { createSettingsStore, addMissingProjects, allProjects, projectKey } from
 import { parseCapture, parseIssueRef } from './capture.js';
 import { buildViews, groupByProject, projectOf, afterIdFor } from './views.js';
 import { createItemStore } from './store.js';
+import { createJugglerStorage } from './storage.js';
+import { createSessionLog } from './session-log.js';
+import { SPACE_KEY, chooseSpace, placeOf } from './space.js';
 import { createTimer } from './timer.js';
 import { createPomodorifyImport } from './pomodorify-import.js';
 import { createPlanApi, issueDeadline } from './plan-api.js';
@@ -24,15 +27,16 @@ const PLAN_KEY = 'juggler_plan';
 const STALE_MS = 60000;      // coming back to the tab reloads a list older than this
 const LONG_HOURS = 4;        // Stop asks how much to log beyond this
 
-const githubSettings = createGithubSettings();
+const jugglerStorage = createJugglerStorage();
+const githubSettings = createGithubSettings(jugglerStorage);
 const github = createGithubApi(githubSettings.getToken);
 const planApi = createPlanApi(github);
-const githubLogger = createGithubLogger({ api: github, getFieldNames: githubSettings.getFieldNames });
-const localLogger = createLocalLogger();
+const githubLogger = createGithubLogger({ api: github, getFieldNames: githubSettings.getFieldNames, storage: jugglerStorage });
+const sessionLog = createSessionLog();
 const settingsStore = createSettingsStore();
 const store = createItemStore();
 const timer = createTimer();
-const pomodorify = createPomodorifyImport({ getTotals: localLogger.getTotals });
+const pomodorify = createPomodorifyImport({ getTotals: createLocalLogger().getTotals });
 
 let settings = settingsStore.load();
 let plan = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null');
@@ -368,14 +372,20 @@ function renderTimer() {
     $('now-clock').textContent = formatClock(timer.elapsedMs());
 }
 
+// What the session log needs to know about a to-do.
+function workOn(item) {
+    const current = chooseSpace(settings, '', localStorage.getItem(SPACE_KEY));
+    return { ...placeOf(item, settings, current), issue: item.kind === 'issue' ? `${item.repo}#${item.number}` : '' };
+}
+
 async function startTimer(item) {
     if (timer.current()?.itemId === item.id) return;
     if (timer.current()) await stopTimer();
     timer.start({
         itemId: item.id,
         issueId: item.issueId ?? null,
-        label: item.kind === 'issue' ? issueLabel(item) : item.title,
         title: item.title,
+        ...workOn(item),
     });
     renderTimer();
     $('now-panel').scrollIntoView({ block: 'nearest' });
@@ -396,13 +406,12 @@ async function stopTimer() {
     const stopped = timer.stop();
     renderTimer();
     if (!stopped || hours <= 0) return;
-    // The label can still be a draft's title: triage since the start gives it an issue.
+    // A draft may have been made an issue since the start.
     const item = store.get(stopped.itemId);
     const issueId = stopped.issueId ?? item?.issueId ?? null;
-    const label = !stopped.issueId && item?.issueId ? issueLabel(item) : stopped.label;
-    localLogger.addHours(label, hours);
+    const work = item && (!stopped.issueId || stopped.space === undefined) ? workOn(item) : stopped;
+    sessionLog.add({ ...work, task: stopped.title, startMs: stopped.startedAt, endMs: Date.now(), hours });
     if (issueId) {
-        pomodorify.markSeen(label);
         const ok = await attempt('Logging to GitHub (it will be retried)', () => githubLogger.log(issueId, hours));
         if (!ok) return;
     }
@@ -559,7 +568,7 @@ async function suggestIntoBox() {
 }
 
 function forgetToken() {
-    if (!confirm('Forget the GitHub token? Pomodorify uses the same one.')) return;
+    if (!confirm('Forget the GitHub token? Pomodorify keeps its own.')) return;
     githubSettings.clearToken();
     $('settings-popup').close();
     showScreen();

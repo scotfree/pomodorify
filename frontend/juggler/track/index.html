@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pomodorify Track</title>
+    <link rel="icon" type="image/png" href="icons/tomato.png">
+    <link rel="stylesheet" href="../../style.css">
+    <link rel="stylesheet" href="track.css">
+</head>
+<body>
+    <div id="bg"></div>
+    <div class="container">
+        <header class="brand">
+            <img class="logo" src="icons/tomato.png" alt="">
+            <h1>Pomodorify <span class="badge">track</span></h1>
+        </header>
+
+        <!-- Not logged in to Spotify -->
+        <div id="login-screen" hidden>
+            <p id="login-note" class="note" hidden>Tracked sessions need playback permission. Please log in again.</p>
+            <button id="login-button">LOG IN WITH SPOTIFY</button>
+            <p class="note"><a class="login-help" href="../../help/index.html#spotify" target="_blank" rel="noopener">What's this?</a></p>
+        </div>
+
+        <div id="home-screen" hidden>
+            <!-- 1. Pomodoro: pick a playlist and a task, start, control -->
+            <section class="panel" id="pomo-panel">
+                <a class="help-link" href="../../help/index.html#start" target="_blank" rel="noopener" title="Help" aria-label="Help">?</a>
+                <h2 class="panel-head"><img class="icon" src="icons/tomato.png" alt="">Pomodoro time tracking</h2>
+
+                <div id="pomo-setup">
+                    <div class="inline-row">
+                        <select id="replay-select" class="end-first" aria-label="Playlist"></select>
+                        <button id="view-button" class="back-button">VIEW</button>
+                    </div>
+
+                    <div class="inline-row" id="task-row">
+                        <select id="project-select" aria-label="Project"></select>
+                        <input type="text" id="project-input" list="project-list" placeholder="Task" aria-label="Task">
+                        <datalist id="project-list"></datalist>
+                        <select id="issue-select" aria-label="Issue" hidden></select>
+                        <button id="task-view-button" class="back-button">VIEW</button>
+                    </div>
+                    <p id="github-note" class="note" hidden></p>
+                    <p id="issue-note" class="note" hidden></p>
+                    <p id="player-note" class="note" hidden></p>
+
+                    <button id="start-button" class="start-button" disabled>START</button>
+                </div>
+
+                <!-- While a session runs (and right after it ends). Same height as
+                     the setup above, so the panel doesn't jump. -->
+                <div id="pomo-running" hidden>
+                    <div id="running-info">
+                        <p class="logging-to" id="running-task"></p>
+                        <button id="running-playlist" class="link-button" title="View the playlist"></button>
+                        <div class="session-now">
+                            <div class="track-name" id="session-track-name">Starting…</div>
+                            <div class="track-artist" id="session-track-artist"></div>
+                        </div>
+                        <p class="session-progress" id="session-progress"></p>
+                        <button id="running-stop-button" class="back-button">STOP</button>
+                    </div>
+                    <div id="session-done" hidden>
+                        <p id="session-summary"></p>
+                        <p id="session-labels" class="note" hidden></p>
+                        <p id="session-github" class="note"></p>
+                        <button id="new-session-button">DONE</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. Create playlists -->
+            <section class="panel">
+                <a class="help-link" href="../../help/index.html#create" target="_blank" rel="noopener" title="Help" aria-label="Help">?</a>
+                <h2 class="panel-head"><img class="icon" src="icons/pencil.png" alt="">Create pomodoro playlists</h2>
+                <div class="inline-row settings-row">
+                    <label class="minutes"><input type="number" id="duration" value="25" min="1" max="120" aria-label="Minutes"> min</label>
+                    <label class="toggle"><input type="checkbox" id="opt-live"> Live</label>
+                    <label class="toggle"><input type="checkbox" id="opt-covers"> Covers</label>
+                </div>
+                <div class="button-group sources">
+                    <button id="search-open-button">SEARCH</button>
+                    <button id="source-open-button" class="back-button">PLAYLIST</button>
+                    <button id="build-open-button" class="list-button">LIST</button>
+                </div>
+            </section>
+
+            <!-- 3. Tasks: logged time -->
+            <section class="panel">
+                <a class="help-link" href="../../help/index.html#task" target="_blank" rel="noopener" title="Help" aria-label="Help">?</a>
+                <h2 class="panel-head"><img class="icon" src="icons/checkbox.png" alt="">Current tasks</h2>
+                <div class="totals-scroll">
+                    <table class="totals-table">
+                        <thead><tr><th>Task</th><th>Hours</th></tr></thead>
+                        <tbody id="totals-body"></tbody>
+                    </table>
+                    <p class="note" id="totals-empty">Nothing logged yet.</p>
+                </div>
+                <div class="button-group">
+                    <button id="export-open-button">EXPORT</button>
+                    <button id="clear-open-button" class="back-button">CLEAR</button>
+                </div>
+            </section>
+
+            <!-- 4. Settings -->
+            <section class="panel">
+                <a class="help-link" href="../../help/index.html#github" target="_blank" rel="noopener" title="Help" aria-label="Help">?</a>
+                <button class="panel-head panel-button" id="settings-open-button">
+                    <img class="icon" src="icons/gear.png" alt="">Settings
+                </button>
+            </section>
+        </div>
+
+        <!-- A saved playlist -->
+        <div id="playlist-screen" hidden>
+            <button id="playlist-back-button" class="back-button back-link">◀ BACK</button>
+            <div class="inline-row">
+                <input type="text" id="playlist-name" aria-label="Playlist name" placeholder="Name">
+                <button id="rename-button" class="back-button">RENAME</button>
+            </div>
+            <div class="playlist-info">
+                <p>Source: <span id="playlist-source"></span></p>
+                <p>Length: <span id="playlist-length"></span> · <span id="playlist-count"></span> tracks</p>
+                <p id="playlist-labels" hidden>Labels: <span id="playlist-labels-list"></span></p>
+            </div>
+            <div class="track-list" id="playlist-tracks"></div>
+            <p class="logging-to" id="playlist-task"></p>
+            <div class="button-group" id="playlist-actions">
+                <button id="playlist-start-button" class="start-button" disabled>START</button>
+                <button id="delete-button" class="back-button">DELETE</button>
+            </div>
+            <p class="spotify-link">
+                <button id="save-spotify-button" class="link-button">Save to Spotify (as a POMO_ playlist)</button>
+                <a id="open-spotify-link" target="_blank" rel="noopener" hidden>Open in Spotify</a>
+            </p>
+        </div>
+
+
+        <!-- Now playing: the current track and the controls. Outside the
+             screens, so it stays at the bottom on both. Spotify plays audio only,
+             so there's no video; parked off-screen except during a session. -->
+        <section class="panel parked" id="now-playing">
+            <a class="help-link" href="../../help/index.html#start" target="_blank" rel="noopener" title="Help" aria-label="Help">?</a>
+            <h2 class="panel-head"><img class="icon" src="icons/tomato.png" alt="">Now playing</h2>
+            <div class="session-now">
+                <div class="track-name" id="now-track-name"></div>
+                <div class="track-artist" id="now-track-artist"></div>
+            </div>
+            <div class="mini-controls" data-controls></div>
+        </section>
+
+        <!-- Which space this page is for: its projects, and what's logged under it -->
+        <div id="space-row" class="inline-row" hidden>
+            <label for="space-select">Space</label>
+            <select id="space-select"></select>
+        </div>
+        <p id="space-note" class="note" hidden>Set up your spaces in <a href="../index.html">Juggler</a>'s settings.</p>
+    </div>
+
+    <dialog id="search-dialog" class="popup">
+        <h2>From search</h2>
+        <input type="text" id="search-input" placeholder="Search Spotify, e.g. lofi beats" aria-label="Search">
+        <input type="text" id="search-name" placeholder="Name (blank: from the search)" aria-label="Name">
+        <div class="sliders">
+            <label for="search-min">Shortest: <span id="search-min-value"></span> min</label>
+            <input type="range" id="search-min" min="1" max="10" step="0.5" value="2">
+            <label for="search-max">Longest: <span id="search-max-value"></span> min</label>
+            <input type="range" id="search-max" min="1" max="10" step="0.5" value="5">
+        </div>
+        <fieldset class="checks">
+            <label><input type="checkbox" id="opt-instrumental"> Instrumental</label>
+            <label><input type="checkbox" id="opt-explicit" checked> Allow explicit</label>
+        </fieldset>
+        <p class="note" id="search-shared"></p>
+        <p class="note" id="search-status" hidden></p>
+        <div class="button-group">
+            <button id="search-cancel-button" class="back-button">CANCEL</button>
+            <button id="search-create-button">CREATE</button>
+        </div>
+    </dialog>
+
+    <dialog id="source-dialog" class="popup">
+        <h2>From playlist</h2>
+        <select id="source-select" class="end-first" aria-label="Your Spotify playlist"></select>
+        <input type="text" id="source-name" placeholder="Name (blank: from the playlist)" aria-label="Name">
+        <p class="note" id="source-shared"></p>
+        <p class="note" id="source-status" hidden></p>
+        <div class="button-group">
+            <button id="source-cancel-button" class="back-button">CANCEL</button>
+            <button id="source-create-button">CREATE</button>
+        </div>
+    </dialog>
+
+    <dialog id="build-dialog" class="popup">
+        <h2>From list</h2>
+        <div id="build-input">
+            <input type="text" id="build-title" placeholder="Name" aria-label="Name">
+            <textarea id="build-lines" rows="12" spellcheck="false" aria-label="Songs, one per line"
+                placeholder="Songs, one per line. Artist helps; Spotify track links work.&#10;&#10;Johnny Cash - Hurt&#10;Nina Simone - Feeling Good&#10;https://open.spotify.com/track/…"></textarea>
+            <p class="note" id="build-duration-note"></p>
+            <div class="button-group">
+                <button id="build-cancel-button" class="back-button">CANCEL</button>
+                <button id="build-create-button">CREATE</button>
+            </div>
+        </div>
+        <div id="build-output" hidden>
+            <p class="note" id="build-status"></p>
+            <ol class="build-log" id="build-log"></ol>
+            <div class="build-result" id="build-result" hidden></div>
+            <div class="button-group">
+                <button id="build-close-button" class="back-button">CLOSE</button>
+                <button id="build-show-button" hidden>VIEW</button>
+            </div>
+        </div>
+    </dialog>
+
+    <dialog id="task-dialog" class="popup">
+        <h2>Task</h2>
+        <input type="text" id="task-title" list="project-list" placeholder="Task (blank: time isn't logged)" aria-label="Task">
+        <input type="text" id="labels-input" placeholder="Labels, comma-separated" aria-label="Labels">
+        <div class="button-group">
+            <button id="task-done-button">DONE</button>
+        </div>
+    </dialog>
+
+    <dialog id="new-issue-dialog" class="popup">
+        <h2>New issue</h2>
+        <select id="new-issue-repo" aria-label="Repo" hidden></select>
+        <input type="text" id="new-issue-title" placeholder="Title" aria-label="Title">
+        <div class="inline-row">
+            <select id="new-issue-type" aria-label="Type" hidden></select>
+            <select id="new-issue-epic" class="end-first" aria-label="Epic" hidden></select>
+        </div>
+        <input type="number" id="new-issue-estimate" min="0" step="0.25" placeholder="Estimated hours" aria-label="Estimated hours" hidden>
+        <p id="new-issue-status" class="note" hidden></p>
+        <div class="button-group">
+            <button id="new-issue-cancel-button" class="back-button">CANCEL</button>
+            <button id="create-issue-button">CREATE</button>
+        </div>
+    </dialog>
+
+    <dialog id="export-dialog" class="popup">
+        <h2>Export</h2>
+        <p class="note" id="export-summary"></p>
+        <fieldset class="checks">
+            <label><input type="radio" name="export-format" value="csv" checked> CSV: one row per session, for spreadsheets</label>
+            <label><input type="radio" name="export-format" value="json"> JSON: the same sessions, full precision</label>
+        </fieldset>
+        <div class="button-group">
+            <button id="export-cancel-button" class="back-button">CANCEL</button>
+            <button id="export-download-button">DOWNLOAD</button>
+        </div>
+    </dialog>
+
+    <dialog id="clear-dialog" class="popup">
+        <h2>Clear</h2>
+        <p id="clear-summary"></p>
+        <p class="note">This deletes this space's logged time in this browser and can't be undone.
+            EXPORT first if you want a copy. Time already sent to GitHub stays there.</p>
+        <div class="button-group">
+            <button id="clear-cancel-button" class="back-button">CANCEL</button>
+            <button id="clear-confirm-button" class="danger-button">DELETE</button>
+        </div>
+    </dialog>
+
+    <dialog id="settings-dialog" class="popup">
+        <h2>Settings</h2>
+
+        <h3>GitHub</h3>
+        <p class="note" id="github-status"></p>
+        <div class="form-group">
+            <label for="github-token">Token (classic: repo, project, read:org):</label>
+            <input type="password" id="github-token" autocomplete="off" placeholder="ghp_…">
+        </div>
+        <div class="form-group">
+            <label for="github-fields">Hours fields, in order:</label>
+            <input type="text" id="github-fields">
+        </div>
+        <div class="button-group">
+            <button id="github-save-button">SAVE</button>
+            <button id="github-clear-button" class="back-button">REMOVE</button>
+        </div>
+
+        <h3>Spotify</h3>
+        <p class="note" id="spotify-status"></p>
+        <div class="button-group">
+            <button id="logout-button" class="back-button">LOG OUT</button>
+        </div>
+
+        <h3>Playlists file</h3>
+        <p class="note">Back up your playlists, or move them to another browser.</p>
+        <p class="note" id="playlists-status" hidden></p>
+        <div class="button-group">
+            <button id="export-playlists-button">SAVE FILE</button>
+            <button id="import-playlists-button" class="back-button">LOAD FILE</button>
+        </div>
+        <input type="file" id="import-playlists-file" accept="application/json,.json" hidden>
+
+        <div class="button-group">
+            <button id="settings-close-button" class="back-button">CLOSE</button>
+        </div>
+    </dialog>
+
+    <script type="module" src="track.js"></script>
+</body>
+</html>

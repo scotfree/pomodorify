@@ -3,7 +3,8 @@
 //   - The page is for one space (bottom of the page, or ?space=). Project lists that
 //     space's projects from Juggler's settings, and Issue shows titles only.
 //   - Sessions go to Juggler's session log (../session-log.js), not to running totals.
-//   - Timing an issue that isn't in Juggler adds it there.
+//   - Timing an issue that isn't in Juggler adds it there. So does creating one, whose
+//     form also has a description and a When.
 
 import { formatDuration, selectTracksForDuration } from '../../utils.js';
 import { createAuth, STORAGE_KEYS } from './auth.js';
@@ -30,6 +31,7 @@ import { SPACE_KEY, chooseSpace, projectsIn } from '../space.js';
 import { createPlanApi, issueDeadline } from '../plan-api.js';
 import { createItemStore } from '../store.js';
 import { SOMEDAY, localDay } from '../when.js';
+import { createWhenPicker } from '../when-picker.js';
 
 const REPLAY_ORDER_KEY = 'juggler_track_replay_order';
 
@@ -84,6 +86,8 @@ let space = '';            // the current space's name
 // plan, items: Juggler's to-dos; plan is null until they're loaded.
 let github = { viewer: null, issues: new Map(), ids: new Map(), plan: null, items: [] };
 let createInfo = null;     // getRepoCreateInfo() for the new-issue form's repo
+let newIssueWhen = SOMEDAY;
+const joining = new Set();  // ids of issues being added to Juggler, so starting at once can't reset When
 let pageHiding = false;    // set on pagehide so the GitHub write uses keepalive
 
 let me = null;             // GET /me
@@ -719,16 +723,20 @@ async function loadPlan() {
 }
 
 // Timing an issue that isn't in Juggler adds it, on its own deadline or to Someday.
-async function addToJuggler(issue) {
-    if (!github.plan || github.items.some(i => i.issueId === issue.id)) return;
+// A new issue comes with the When chosen in its form.
+async function addToJuggler(issue, when = '') {
+    if (!github.plan || joining.has(issue.id) || github.items.some(i => i.issueId === issue.id)) return;
+    joining.add(issue.id);
     try {
         const full = await planApi.getIssue(issue);
-        const item = await planApi.pullIn(github.plan, full, issueDeadline(full) || SOMEDAY);
+        const item = await planApi.pullIn(github.plan, full, when || issueDeadline(full) || SOMEDAY);
         createItemStore().put(item);
         github.items = [...github.items, item];
     } catch (error) {
         console.error('Adding to Juggler failed:', error);
         setNote('github-note', `Couldn't add the issue to Juggler: ${error.message}`);
+    } finally {
+        joining.delete(issue.id);
     }
 }
 
@@ -894,9 +902,18 @@ async function labelsForIssue(issueId) {
 
 const shortRepo = (name) => name.split('/')[1];
 
+const newIssueWhenPicker = createWhenPicker($('new-issue-when'), setNewIssueWhen);
+
+function setNewIssueWhen(when) {
+    newIssueWhen = when;
+    newIssueWhenPicker.set(when);
+}
+
 async function showNewIssueForm() {
     const entry = selectedProject();
     $('new-issue-title').value = '';
+    $('new-issue-description').value = '';
+    setNewIssueWhen(SOMEDAY);
     $('new-issue-estimate').value = '';
     setNote('new-issue-status', '');
     $('new-issue-repo').hidden = true;
@@ -990,9 +1007,13 @@ async function createIssue() {
     try {
         const estimate = parseFloat($('new-issue-estimate').value);
         const field = estimateField();
-        const issue = await githubApi.createIssue({
+        const when = newIssueWhen;
+        const issue = await planApi.createIssue({
             repoId: createInfo.repoId,
+            repo: createInfo.repo,
             title,
+            body: $('new-issue-description').value.trim(),
+            when,
             issueTypeId: $('new-issue-type').hidden ? null : $('new-issue-type').value,
             parentIssueId: $('new-issue-epic').hidden ? null : ($('new-issue-epic').value || null),
             projectId: entry.project ? await entryId(entry) : null,
@@ -1004,6 +1025,7 @@ async function createIssue() {
         github.issues.set(key, [issue, ...(github.issues.get(key) ?? [])]);
         renderIssueOptions(issue.id);
         $('new-issue-dialog').close();
+        await addToJuggler(issue, when);
     } catch (error) {
         console.error(error);
         setNote('new-issue-status', `Couldn't create the issue: ${error.message}`);

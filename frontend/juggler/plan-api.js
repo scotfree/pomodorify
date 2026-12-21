@@ -20,10 +20,13 @@ const DATES = `milestone { dueOn }
 // The field list, because asking for a field by a name it doesn't have is an error.
 const PLAN = 'id title url closed fields(first: 50) { nodes { ... on ProjectV2Field { id name } } }';
 
+// A description with the due date as its last line, for repos without a date field.
+export const withDue = (body, day) => [String(body ?? '').trim(), `Due: ${day}`].filter(Boolean).join('\n\n');
+
 // A to-do. `when` is always 'next', 'someday' or a date.
 export function toItem(id, content, when) {
     const base = { id, title: content.title, when: normalizeWhen(when) };
-    if (content.__typename === 'DraftIssue') return { ...base, kind: 'draft' };
+    if (content.__typename === 'DraftIssue') return { ...base, kind: 'draft', draftId: content.id, body: content.body ?? '' };
     return {
         ...base,
         kind: 'issue',
@@ -92,6 +95,33 @@ export function createPlanApi(github) {
         return data.repository.id;
     }
 
+    // The id of the org's due date field ("Target date" and the like), which its issues
+    // all have. null if there's none, as in a personal repo.
+    async function dueFieldId(repo) {
+        const [owner, name] = repo.split('/');
+        const data = await graphql(`query($o: String!, $n: String!) { repository(owner: $o, name: $n) { owner { ... on Organization {
+            issueFields(first: 50) { nodes { ... on IssueFieldDate { id name } } } } } } }`, { o: owner, n: name });
+        const fields = (data.repository.owner?.issueFields?.nodes ?? []).filter(f => f?.id);
+        for (const wanted of DEADLINE_FIELDS) {
+            const field = fields.find(f => f.name.toLowerCase() === wanted);
+            if (field) return field.id;
+        }
+        return null;
+    }
+
+    // Puts a due date on an issue: in the org's date field, else in the description.
+    async function setDue(issueId, repo, body, day) {
+        const field = await dueFieldId(repo);
+        if (field) {
+            await graphql(`mutation($i: ID!, $f: ID!, $d: String!) {
+                setIssueFieldValue(input: { issueId: $i, issueFields: [{ fieldId: $f, dateValue: $d }] }) { clientMutationId } }`,
+                { i: issueId, f: field, d: day });
+        } else {
+            await graphql('mutation($i: ID!, $b: String!) { updateIssue(input: { id: $i, body: $b }) { clientMutationId } }',
+                { i: issueId, b: withDue(body, day) });
+        }
+    }
+
     async function setWhen(plan, itemId, when) {
         await graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $v: String!) {
             updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f, value: { text: $v } }) { clientMutationId } }`,
@@ -124,7 +154,7 @@ export function createPlanApi(github) {
                 const data = await graphql(`query($p: ID!, $after: String) { node(id: $p) { ... on ProjectV2 {
                     items(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id
                         fieldValueByName(name: "${WHEN_FIELD}") { ... on ProjectV2ItemFieldTextValue { text } }
-                        content { __typename ... on DraftIssue { title } ... on Issue { ${ISSUE} } } } } } } }`,
+                        content { __typename ... on DraftIssue { id title body } ... on Issue { ${ISSUE} } } } } } } }`,
                     { p: plan.id, after });
                 const { nodes, pageInfo } = data.node.items;
                 for (const n of nodes) {
@@ -138,22 +168,59 @@ export function createPlanApi(github) {
             return items;
         },
 
-        async addDraft(plan, title, when) {
-            const data = await graphql(`mutation($p: ID!, $t: String!) { addProjectV2DraftIssue(input: { projectId: $p, title: $t }) {
-                projectItem { id } } }`, { p: plan.id, t: title });
-            const { id } = data.addProjectV2DraftIssue.projectItem;
+        async addDraft(plan, title, when, body = '') {
+            const data = await graphql(`mutation($p: ID!, $t: String!, $b: String) { addProjectV2DraftIssue(input: { projectId: $p, title: $t, body: $b }) {
+                projectItem { id content { ... on DraftIssue { id } } } } }`, { p: plan.id, t: title, b: body });
+            const { id, content } = data.addProjectV2DraftIssue.projectItem;
             await setWhen(plan, id, when);
-            return toItem(id, { __typename: 'DraftIssue', title }, when);
+            return toItem(id, { __typename: 'DraftIssue', id: content.id, title, body }, when);
+        },
+
+        async setDraftBody(item, body) {
+            await graphql('mutation($d: ID!, $b: String!) { updateProjectV2DraftIssue(input: { draftIssueId: $d, body: $b }) { clientMutationId } }',
+                { d: item.draftId, b: body });
+        },
+
+        // Creates an issue with its description and due date in one request, so it can't
+        // end up without them. input: { repoId, repo, title, body, when, issueTypeId?,
+        // parentIssueId?, projectId?, labelIds, assigneeIds, issueFields }. Returns the
+        // same shape as the track app's createIssue.
+        async createIssue(input) {
+            const due = isDay(input.when) ? input.when : '';
+            const field = due && await dueFieldId(input.repo);
+            const data = await graphql(`mutation($repo: ID!, $title: String!, $body: String, $type: ID, $parent: ID,
+                    $projects: [ID!], $labels: [ID!], $assignees: [ID!], $fields: [IssueFieldCreateOrUpdateInput!]) {
+                createIssue(input: { repositoryId: $repo, title: $title, body: $body, issueTypeId: $type, parentIssueId: $parent,
+                    projectV2Ids: $projects, labelIds: $labels, assigneeIds: $assignees, issueFields: $fields }) {
+                    issue { id number title updatedAt repository { id nameWithOwner } } } }`, {
+                repo: input.repoId,
+                title: input.title,
+                body: due && !field ? withDue(input.body, due) : input.body,
+                type: input.issueTypeId || null,
+                parent: input.parentIssueId || null,
+                projects: input.projectId ? [input.projectId] : null,
+                labels: input.labelIds,
+                assignees: input.assigneeIds,
+                fields: [...input.issueFields, ...(field ? [{ fieldId: field, dateValue: due }] : [])],
+            });
+            const { id, number, title, updatedAt, repository } = data.createIssue.issue;
+            return { id, number, title, updatedAt, repoId: repository.id, repo: repository.nameWithOwner };
         },
 
         // Turns a draft into an issue in the project's repo, then files it under the
-        // project and epic. The plan item and its When stay. onConverted is called as
+        // project and epic. Its description comes along, and a When that's a date becomes
+        // its due date. The plan item and its When stay. onConverted is called as
         // soon as the issue exists, so a later failure doesn't lose track of it.
         async triage(item, entry, epic = null, onConverted = () => {}) {
             const data = await graphql(`mutation($i: ID!, $r: ID!) { convertProjectV2DraftIssueItemToIssue(input: { itemId: $i, repositoryId: $r }) {
-                item { id content { __typename ... on Issue { ${ISSUE} } } } } }`, { i: item.id, r: await repoId(entry.repo) });
-            let issue = toItem(item.id, data.convertProjectV2DraftIssueItemToIssue.item.content, item.when);
+                item { id content { __typename ... on Issue { ${ISSUE} body } } } } }`, { i: item.id, r: await repoId(entry.repo) });
+            const { content } = data.convertProjectV2DraftIssueItemToIssue.item;
+            let issue = toItem(item.id, content, item.when);
             onConverted(issue);
+            let dueError = null;  // a due date that fails doesn't stop the filing below
+            if (isDay(item.when)) {
+                await setDue(issue.issueId, entry.repo, content.body, item.when).catch((error) => { dueError = error; });
+            }
             if (entry.project) {
                 await graphql(`mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: { projectId: $p, contentId: $c }) { item { id } } }`,
                     { p: await projectId(entry.project), c: issue.issueId });
@@ -166,6 +233,7 @@ export function createPlanApi(github) {
                 issue = { ...issue, epic };
                 onConverted(issue);
             }
+            if (dueError) throw new Error(`the issue was created, but without its due date: ${dueError.message}`);
             return issue;
         },
 

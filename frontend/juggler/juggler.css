@@ -75,6 +75,13 @@ textarea {
     margin-bottom: 0.75rem;
 }
 
+textarea.description {
+    font: inherit;
+    font-size: 0.9rem;
+    line-height: 1.4;
+    resize: vertical;
+}
+
 .inline-row,
 .button-row {
     display: flex;

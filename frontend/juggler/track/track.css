@@ -792,3 +792,60 @@ select.end-first {
 #space-note a {
     color: #e6e6fa;
 }
+
+/* --- New issue: description and When --- */
+
+.popup #new-issue-description {
+    font-family: inherit;
+}
+
+#new-issue-when {
+    margin-bottom: 1rem;
+}
+
+/* Room for the open When menu, which the popup would otherwise cut off. */
+#new-issue-dialog {
+    overflow: visible;
+}
+
+/* The When button and menu, copied from ../juggler.css. */
+.when-picker {
+    position: relative;
+    display: inline-block;
+}
+
+.when-picker .when-button,
+.when-picker .when-menu button,
+.popup .when-picker input {
+    margin: 0;
+    padding: 0.6rem 0.7rem;
+    box-sizing: border-box;
+    font-size: 0.85rem;
+    letter-spacing: 0;
+    text-transform: none;
+    white-space: nowrap;
+    background: transparent;
+    border: 1px solid rgba(230, 230, 250, 0.35);
+    border-radius: 8px;
+    box-shadow: none;
+    transform: none;
+    color: #e6e6fa;
+    color-scheme: dark;
+}
+
+.when-picker .when-button {
+    height: 100%;
+}
+
+.when-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    display: flex;
+    gap: 0.4rem;
+    padding: 0.5rem;
+    background: rgb(25, 25, 35);
+    border: 1px solid #8b008b;
+    border-radius: 8px;
+}

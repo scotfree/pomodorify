@@ -112,6 +112,14 @@ go last.
 A draft is in the Inbox and also in the list its When says, so a new to-do set to Next shows up
 in Next before it has a project.
 
+## Descriptions and due dates
+
+A new to-do can have a description. It's the draft's body on GitHub, and becomes the issue's
+description. If When is a date, the new issue also gets it as a due date: in the org's Target date
+issue field (or another field named like a deadline), or, where there's none (personal repos), as
+a last line in the description, `Due: 2027-01-15`. `next` and `someday` stay in My plan. This
+happens once, when the issue is created: changing When later doesn't change the issue.
+
 ## Inbox and triage
 
 Quick entry creates a **draft item** in My plan: no repo, nothing public. Triage

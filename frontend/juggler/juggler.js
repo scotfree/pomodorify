@@ -43,6 +43,8 @@ let plan = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null');
 let view = 'next';
 let captureWhen = SOMEDAY;   // the one picked; a typed !time wins over it
 let openItemId = null;
+let shownDescription = '';   // the open draft's description as last saved
+const unsavedDescriptions = new Map();  // item id -> text GitHub refused, kept for the next try
 let loadedAt = 0;
 let loading = null;
 let leaving = false;         // the page is closing, which makes requests look failed
@@ -257,6 +259,7 @@ function renderCapture() {
     if (project) place = project.repo ? `new issue in ${project.repo} (${project.name})` : `Inbox: ${project.name} has no repo in Settings`;
     else if (ambiguous.length > 0) place = `Inbox: # fits ${ambiguous.map(p => p.name).join(', ')}`;
     $('capture-preview').textContent = title ? `→ ${place}` : '';
+    $('capture-description').hidden = !title && !$('capture-description').value;
 }
 
 async function capture(event) {
@@ -265,9 +268,10 @@ async function capture(event) {
     if (!title) return;
     await busy($('capture-button'), async () => {
         const saved = await attempt('Adding', async () => {
-            const draft = await planApi.addDraft(plan, title, when || captureWhen);
+            const draft = await planApi.addDraft(plan, title, when || captureWhen, $('capture-description').value.trim());
             store.put(draft);
             $('capture-input').value = '';
+            $('capture-description').value = '';
             captureWhen = SOMEDAY;
             render();
             if (project?.repo) await planApi.triage(draft, project, null, putAndRender);
@@ -299,11 +303,34 @@ function openItem(id) {
     $('item-remove-note').textContent = isDraft ? 'Remove deletes this to-do.' : 'Remove takes it out of Juggler. The issue stays open on GitHub.';
     $('triage-form').hidden = !isDraft;
     if (isDraft) {
+        shownDescription = item.body ?? '';
+        $('item-description').value = unsavedDescriptions.get(id) ?? shownDescription;
         const usable = allProjects(settings).filter(p => p.repo);
         $('triage-project').replaceChildren(new Option('Project', ''), ...usable.map(p => new Option(p.name, projectKey(p))));
         loadEpics();
     }
     if (!$('item-popup').open) $('item-popup').showModal();
+}
+
+// Saves the open draft's description if it was edited: when the popup closes, and
+// before the draft becomes an issue. Returns whether it's saved.
+async function saveDescription() {
+    const item = store.get(openItemId);
+    const body = $('item-description').value.trim();
+    if (item?.kind !== 'draft' || body === shownDescription.trim()) return true;
+    const before = shownDescription;
+    shownDescription = body;
+    putAndRender({ ...item, body });
+    const ok = await attempt('Saving the description', () => planApi.setDraftBody(item, body));
+    if (ok) {
+        unsavedDescriptions.delete(item.id);
+    } else if (!leaving) {
+        unsavedDescriptions.set(item.id, body);
+        const latest = store.get(item.id);
+        if (latest) putAndRender({ ...latest, body: before });
+        if (openItemId === item.id) shownDescription = before;
+    }
+    return ok;
 }
 
 const triageProject = () => allProjects(settings).find(p => projectKey(p) === $('triage-project').value);
@@ -328,16 +355,19 @@ async function triage(event) {
     event.preventDefault();
     const entry = triageProject();
     if (!entry) return;
-    const item = store.get(openItemId);
     const option = $('triage-epic').selectedOptions[0];
     const epic = option?.value ? { id: option.value, title: option.text } : null;
-    await busy(event.submitter, () => attempt('Filing', () => planApi.triage(item, entry, epic, putAndRender)));
+    await busy(event.submitter, async () => {
+        if (!await saveDescription()) return;
+        const item = store.get(openItemId);
+        if (await attempt('Filing', () => planApi.triage(item, entry, epic, putAndRender))) setStatus('');
+    });
     $('item-popup').close();
 }
 
 async function changeWhen(item, when) {
     putAndRender({ ...item, when });
-    openItem(item.id);
+    itemWhenPicker.set(when);  // only this, so a half-typed description stays
     const ok = await attempt('Changing When', () => planApi.setWhen(plan, item.id, when));
     if (!ok && !leaving) putAndRender(item);
 }
@@ -600,6 +630,7 @@ $('suggest-button').addEventListener('click', (e) => busy(e.target, suggestIntoB
 $('forget-token-button').addEventListener('click', forgetToken);
 $('triage-form').addEventListener('submit', triage);
 $('triage-project').addEventListener('change', loadEpics);
+$('item-popup').addEventListener('close', saveDescription);
 $('item-start-button').addEventListener('click', () => { $('item-popup').close(); startTimer(store.get(openItemId)); });
 $('item-done-button').addEventListener('click', () => { $('item-popup').close(); complete(store.get(openItemId)); });
 $('item-remove-button').addEventListener('click', () => removeItem(store.get(openItemId)));

@@ -174,6 +174,7 @@ Everything lives in a single `PomodorifyApp` class (`frontend/app.js`). The UI h
 - Juggler: one When field (`next`, `someday` or a date) instead of When plus Deadline. Scot's simplification: something is due on a date, current, or not
 - Juggler: existing GitHub issues don't appear by themselves. They're pulled in by hand or by being timed in Pomodorify, to Someday unless they have a deadline. Scot's rule
 - Juggler: Next is ranked freely by dragging. Dates only decide when an item joins it, so don't sort dated items to the top. New to-dos default to Someday, and When is one small button with a menu, not a row of buttons. Scot's choices
+- Juggler: a dated When is written to the issue only when Juggler creates it (Target date issue field, else a `Due:` line in the description). Later When changes stay in My plan, because other people may use those issues. Scot's choice, for now
 - Juggler: spaces are defined only in its settings and never derived from GitHub owners
 - Juggler: logged work is a list of dated sessions with separate fields, not running totals under long names. Scot saw the totals and the invoice task files as two formats for the same thing. The invoice tool moves to it once the app settles
 - Juggler's track page is a separate copy that starts empty. The original track app and its data stay untouched (Scot's rule)

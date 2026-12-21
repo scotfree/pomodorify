@@ -11,7 +11,7 @@ import { createSessionLog, totalsByTask, describeSessions, sessionsToCsv, sessio
 import { chooseSpace, projectsIn, placeOf } from '../frontend/juggler/space.js';
 import { issueNames, splitIssues } from '../frontend/juggler/track/picker.js';
 import { createGithubSettings } from '../frontend/track/github/settings.js';
-import { createPlanApi, issueDeadline, toItem, PLAN_TITLE } from '../frontend/juggler/plan-api.js';
+import { createPlanApi, issueDeadline, toItem, withDue, PLAN_TITLE } from '../frontend/juggler/plan-api.js';
 
 let passed = 0;
 let failed = 0;
@@ -377,6 +377,62 @@ test('triage reports the new issue even if filing it under the project fails', a
     const draft = toItem('it', { __typename: 'DraftIssue', title: 'T' }, '2027-01-15');
     await assert.rejects(createPlanApi(gh).triage(draft, ATLAS, null, i => seen.push(i)), /no access/);
     assert.deepEqual(seen.map(i => [i.id, i.kind, i.when]), [['it', 'issue', '2027-01-15']]);
+});
+const ORG_DATES = { issueFields: { nodes: [{}, { id: 'SD', name: 'Start date' }, { id: 'TD', name: 'Target date' }] } };
+const triageGithub = (owner, more = {}) => fakeGithub({
+    'issueFields(first': { repository: { owner } },
+    'repository(owner': { repository: { id: 'R' } },
+    convertProjectV2DraftIssueItemToIssue: { convertProjectV2DraftIssueItemToIssue: { item: { id: 'it', content: { ...CONTENT, body: 'Details' } } } },
+    'organization(login': { organization: { projectV2: { id: 'P4' } } },
+    addProjectV2ItemById: {}, setIssueFieldValue: {}, updateIssue: {}, ...more,
+});
+const dated = (when) => toItem('it', { __typename: 'DraftIssue', id: 'D', title: 'T', body: 'Details' }, when);
+test('the due line goes last, and stands alone without a description', () => {
+    assert.equal(withDue(' Details\n', '2027-01-15'), 'Details\n\nDue: 2027-01-15');
+    assert.equal(withDue('', '2027-01-15'), 'Due: 2027-01-15');
+});
+test('a draft is saved with its description, which can be changed', async () => {
+    const gh = fakeGithub({ addProjectV2DraftIssue: { addProjectV2DraftIssue: { projectItem: { id: 'it', content: { id: 'D' } } } }, updateProjectV2ItemFieldValue: {}, updateProjectV2DraftIssue: {} });
+    const api = createPlanApi(gh);
+    const draft = await api.addDraft(PLAN, 'T', 'next', 'Details');
+    assert.equal(gh.calls[0][1].b, 'Details');
+    assert.deepEqual([draft.body, draft.draftId, draft.when], ['Details', 'D', 'next']);
+    await api.setDraftBody(draft, 'More');
+    assert.deepEqual(gh.calls.at(-1), ['updateProjectV2DraftIssue', { d: 'D', b: 'More' }]);
+});
+test('triage puts a date in Target date, or in the description where there is no such field', async () => {
+    const org = triageGithub(ORG_DATES);
+    await createPlanApi(org).triage(dated('2027-01-15'), ATLAS);
+    assert.deepEqual(org.calls.filter(c => /^(set|update)/.test(c[0])), [['setIssueFieldValue', { i: 'I1', f: 'TD', d: '2027-01-15' }]]);
+    const personal = triageGithub({});
+    await createPlanApi(personal).triage(dated('2027-01-15'), ATLAS);
+    assert.deepEqual(personal.calls.filter(c => /^(set|update)/.test(c[0])), [['updateIssue', { i: 'I1', b: 'Details\n\nDue: 2027-01-15' }]]);
+});
+test('triage writes no due date for next and someday', async () => {
+    for (const when of ['next', 'someday']) {
+        const gh = triageGithub(ORG_DATES);
+        await createPlanApi(gh).triage(dated(when), ATLAS);
+        assert.ok(!gh.calls.some(c => /^(set|update|issueFields)/.test(c[0])));
+    }
+});
+test('a due date that fails is reported, but the issue is still filed', async () => {
+    const gh = triageGithub(ORG_DATES, { setIssueFieldValue: new Error('nope') });
+    const seen = [];
+    await assert.rejects(createPlanApi(gh).triage(dated('2027-01-15'), ATLAS, null, i => seen.push(i)), /was created, but without its due date: nope/);
+    assert.ok(seen.at(-1).projectPaths.includes(ATLAS.project));
+    assert.ok(gh.calls.some(c => c[0] === 'addProjectV2ItemById'));
+});
+test('createIssue sends the description, estimate and date together', async () => {
+    const create = async (owner, when) => {
+        const gh = fakeGithub({ 'mutation($repo': { createIssue: { issue: { id: 'I', number: 1, title: 'T', updatedAt: 'u', repository: { id: 'R', nameWithOwner: 'o/r' } } } }, 'issueFields(first': { repository: { owner } } });
+        const issue = await createPlanApi(gh).createIssue({ repoId: 'R', repo: 'o/r', title: 'T', body: 'Details', when, labelIds: ['L'], assigneeIds: [], issueFields: [{ fieldId: 'EH', numberValue: 2 }] });
+        assert.deepEqual(issue, { id: 'I', number: 1, title: 'T', updatedAt: 'u', repoId: 'R', repo: 'o/r' });
+        const { body, fields } = gh.calls.at(-1)[1];
+        return [body, fields.map(f => f.dateValue ?? f.numberValue)];
+    };
+    assert.deepEqual(await create(ORG_DATES, '2027-01-15'), ['Details', [2, '2027-01-15']]);
+    assert.deepEqual(await create({}, '2027-01-15'), ['Details\n\nDue: 2027-01-15', [2]]);
+    assert.deepEqual(await create(ORG_DATES, 'next'), ['Details', [2]]);
 });
 test('getPlan ignores closed and similar titles; a missing When field is added', async () => {
     const reply = (nodes) => fakeGithub({ 'viewer { projectsV2': { viewer: { projectsV2: { nodes } } }, createProjectV2Field: { createProjectV2Field: { projectV2Field: { id: 'F2' } } } });

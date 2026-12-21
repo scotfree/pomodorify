@@ -61,10 +61,18 @@ gh auth refresh -s project,read:org
 - **Location:** a new app in this repo at `/juggler/index.html`, keys prefixed
   `juggler_`, reading track modules read-only (same rules as Spotless in `CLAUDE.md`).
 
-## Next step: run the GitHub test
+## GitHub test: done, all passed (2026-12-21)
 
-Nothing in the design has been tried against real GitHub. `frontend/juggler/spike.html`
-checks it. It was tested only against faked responses.
+Every check passed against real GitHub, including the key one: an org issue can sit in
+a personal project with When set. Results and what they mean for the build are under
+"Verified" in `DESIGN_JUGGLER.md`. In short: the design holds as written; show writes
+from the local cache, because GitHub's project item list lags behind writes; load Next
+from My plan only.
+
+The first runs failed with 401 because the "pomo live" token had expired. Regenerating a
+token creates a new value, which has to be pasted into the apps' GitHub settings again.
+
+To re-run it (e.g. with a new token), here are the old instructions:
 
 ```bash
 git fetch origin claude/bold-brahmagupta-qfd65a && git checkout claude/bold-brahmagupta-qfd65a
@@ -95,15 +103,14 @@ Instead of the page, Claude on the laptop can run the same checks with
 
 ## After that
 
-1. Update `DESIGN_JUGGLER.md` with the results.
-2. Write the settings repo file format for real and create Scot's (private repo).
-3. Build v1 in `frontend/juggler/`, roughly in this order: read-only views (Next,
+1. Write the settings repo file format for real and create Scot's (private repo).
+2. Build v1 in `frontend/juggler/`, roughly in this order: read-only views (Next,
    Someday, project lists) from GitHub with a local cache → quick entry to Inbox
    (drafts) → triage → When/Deadline edits → close → Start/timer → offline outbox →
    Apple Shortcut for capture.
-4. Tests in a new `tests/juggler.test.mjs`, with storage, `fetch` and `now` injected, as
+3. Tests in a new `tests/juggler.test.mjs`, with storage, `fetch` and `now` injected, as
    in the other suites. Add it to CI.
-5. Later: the track and Spotless task pickers list Next items first; dated session
+4. Later: the track and Spotless task pickers list Next items first; dated session
    logging; forwarded email via an `/api/*` Lambda.
 
 ## Art

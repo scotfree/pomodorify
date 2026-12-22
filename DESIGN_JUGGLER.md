@@ -133,8 +133,8 @@ works the same way.
 Quick entry creates a **draft item** in My plan: no repo, nothing public. Triage
 converts it into an issue in the chosen project's default repo
 (`convertProjectV2DraftIssueItemToIssue`), adds it to that project and sets an epic if
-one is given. Small private to-dos can stay drafts forever. A draft can't be closed, so Done
-archives it in My plan.
+one is given. Small private to-dos can stay drafts forever. A draft can't be closed, so the
+circle (done) archives it in My plan.
 
 Drafts also get around a GitHub limit: an issue can't move between owners, so an inbox
 repo under one account couldn't feed work into an org. A draft has no repo until
@@ -167,6 +167,7 @@ flowchart TD
     home -- "FROM GITHUB" --> pull["From GitHub popup"]
     home -- "SETTINGS" --> settings["Settings popup: spaces, projects,<br>days ahead, token"]
     home -- "▶ on a row" --> now["Now panel: running timer"]
+    home -- "🍅 on a row" --> track
     item -- "START" --> now
     track(["Track page, its own URL"]) -. "issues timed or created there" .-> home
 ```
@@ -186,11 +187,11 @@ flowchart TD
     issue -. "GitHub refuses" .-> inbox
     inbox --> popup["Click its title: to-do popup"]
     popup --> choose["Edit the description,<br>choose a project, maybe an epic"]
-    choose --> make["MAKE IT AN ISSUE"] --> issue
+    choose --> make["CREATE"] --> issue
     popup -- "Project: New project…" --> newproj["New project popup:<br>name, space or New space…,<br>repo, GitHub project, tag"]
     newproj -- "CREATE" --> chosen["Saved in Settings and chosen<br>in the Project list"] --> make
     newproj -- "CANCEL" --> popup
-    popup -- "Esc or click outside" --> saved["Description and When are saved.<br>A chosen project is not."]
+    popup -- "CLOSE, Esc or click outside" --> saved["Description and When are saved.<br>A chosen project is not."]
     saved --> inbox
 ```
 
@@ -204,7 +205,7 @@ project), the repo for its issues, a GitHub project, and an optional tag. By def
 GitHub project with the same name, owned by the repo's owner (an org's project is visible to the
 org) and linked to the repo. Juggler tells projects apart by their GitHub project, so two projects
 can share a repo. An existing GitHub project can be linked instead; it suggests the repo most of its
-issues are in. The project is saved in Settings and chosen, so MAKE IT AN ISSUE files the to-do
+issues are in. The project is saved in Settings and chosen, so CREATE files the to-do
 there. Renaming or removing projects and spaces is still done in Settings.
 
 ### Pulling in an issue from GitHub
@@ -241,11 +242,11 @@ flowchart LR
 
 Dragging sorts within Next, Someday or Inbox. It doesn't move a to-do between lists.
 
-Project and epic are set once, by MAKE IT AN ISSUE:
+Project and epic are set once, by CREATE:
 
 ```mermaid
 flowchart LR
-    draft["Inbox draft"] -- "MAKE IT AN ISSUE" --> issue["Issue in a project,<br>maybe under an epic"]
+    draft["Inbox draft"] -- "CREATE" --> issue["Issue in a project,<br>maybe under an epic"]
     issue -- "change its project or epic<br>on GitHub, then REFRESH" --> moved["Grouped under the new one"]
 ```
 
@@ -262,26 +263,31 @@ stateDiagram-v2
     state "Open on GitHub, not in Juggler" as Outside
     [*] --> Draft
     [*] --> Issue
-    Draft --> Issue: MAKE IT AN ISSUE
-    Draft --> Archived: DONE or the circle
-    Archived --> Draft: restore on GitHub
+    Draft --> Issue: CREATE
+    Draft --> Archived: the circle
+    Archived --> Draft: UNDO, or restore on GitHub
     Draft --> [*]: REMOVE (asks first)
-    Issue --> Closed: DONE or the circle
-    Closed --> Issue: reopen on GitHub
+    Issue --> Closed: the circle
+    Closed --> Issue: UNDO, or reopen on GitHub
     Issue --> Outside: REMOVE
     Outside --> Issue: FROM GITHUB, or timed again
 ```
 
-DONE means the to-do is completed. It doesn't mean finished editing.
+Only the circle on a row completes a to-do. The popup has no done button: its CLOSE only closes it,
+because a DONE there read as "done editing" and archived three new to-dos by mistake (fixed
+2026-12-21). After the circle, "Done: *title* · UNDO" stays for 10 seconds; UNDO reopens the issue
+or unarchives the draft.
 
 ### Timing work
 
 ```mermaid
 flowchart TD
     row["▶ on a row, or START<br>in the popup"] --> timer["Timer runs in the Now panel,<br>even if the page is closed"]
-    timer -- "STOP, or DONE on that to-do" --> long{"4 hours or more?"}
+    timer -- "STOP, or the circle on that to-do" --> long{"4 hours or more?"}
     long -- yes --> ask["Asks how much to log"] --> log
     long -- no --> log["Session log"]
+    tomato["🍅 on a row"] -- "a draft: made an issue in the<br>last project one was made in" --> handoff["Track page, same tab, with the issue,<br>its project and space chosen, and the last<br>playlist played (else a random one)"]
+    handoff --> start
     track(["Track page"]) --> space["Space, at the page bottom"] --> project["Project"]
     project --> existing["Choose an issue"] --> start["START, with a playlist"]
     project --> new["+ New issue: title, description,<br>type, epic, estimate, When"]
@@ -292,17 +298,18 @@ flowchart TD
     log -- "if it's an issue" --> hours["Hours added on GitHub"]
 ```
 
-Starting a timer on another to-do stops and logs the one that's running.
+Starting a timer on another to-do, or a tomato, stops and logs the one that's running.
+
+The tomato can't start the music by itself: browsers only start audio from a click on the page
+itself, so the track page opens ready and waits for START. Juggler leaves the issue in
+`juggler_track_start` (localStorage, used once, 15 minutes), so it survives a Spotify login on the
+way. If no project has had an issue made in it yet, the tomato on a draft opens its popup instead.
+An issue whose repo is in no project in Settings is timed under its title with No project.
 
 ## Found in use
 
 Not decided or built yet. Scot is using the app as it is first.
 
-- **DONE is misleading.** In the to-do popup it sits right below the description and project
-  fields, so it reads as "done editing", but it completes the to-do (2026-12-21: a new Inbox to-do
-  was archived this way). Idea: call it MARK COMPLETE, set it apart, and add CLOSE.
-- **No undo for DONE.** A completed draft can only be restored from the archived items of My plan on
-  GitHub. Idea: an UNDO next to the "Done: …" message.
 - **Space and project are hard to see when adding.** `#project` skips the Inbox, but only the
   placeholder text hints at it. Idea: a Project dropdown in quick entry, grouped by space, starting at
   Inbox, with the same New project… as the to-do popup (which has it since 2026-12-21). On hold:

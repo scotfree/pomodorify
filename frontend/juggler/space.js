@@ -13,15 +13,23 @@ export function chooseSpace(settings, fromUrl, remembered) {
 
 export const projectsIn = (settings, space) => settings.spaces.find(s => s.name === space)?.projects ?? [];
 
-// The space and project names to log a to-do under. `current` wins if the project is
-// in several spaces, and is used for a draft, which has no project yet. An issue
-// from an unlisted repo goes under the repo's name, in no space.
-export function placeOf(item, settings, current) {
-    if (item.kind === 'draft') return { space: current, project: '' };
+// The space and settings entry a to-do belongs to. `current` wins if the project is
+// in several spaces, and is used for a draft, which has no project yet. entry is
+// null for a draft, and space '' for an issue from an unlisted repo.
+export function placeEntryOf(item, settings, current) {
+    if (item.kind === 'draft') return { space: current, entry: null };
     const spaces = [...settings.spaces].sort((a, b) => (b.name === current) - (a.name === current));
     for (const space of spaces) {
         const entry = projectOf(item, space.projects);
-        if (entry) return { space: space.name, project: entry.name };
+        if (entry) return { space: space.name, entry };
     }
-    return { space: '', project: item.repo.split('/')[1] };
+    return { space: '', entry: null };
+}
+
+// The space and project names to log a to-do under. An issue from an unlisted
+// repo goes under the repo's name, in no space.
+export function placeOf(item, settings, current) {
+    const { space, entry } = placeEntryOf(item, settings, current);
+    if (item.kind === 'draft') return { space, project: '' };
+    return { space, project: entry ? entry.name : item.repo.split('/')[1] };
 }

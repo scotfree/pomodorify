@@ -283,6 +283,16 @@ export function createPlanApi(github) {
             }
         },
 
+        // Undoes complete: reopens the issue, or unarchives the draft.
+        async uncomplete(plan, item) {
+            if (item.kind === 'issue') {
+                await graphql(`mutation($i: ID!) { reopenIssue(input: { issueId: $i }) { clientMutationId } }`, { i: item.issueId });
+            } else {
+                await graphql(`mutation($p: ID!, $i: ID!) { unarchiveProjectV2Item(input: { projectId: $p, itemId: $i }) { clientMutationId } }`,
+                    { p: plan.id, i: item.id });
+            }
+        },
+
         // Takes an item out of My plan. An issue stays as it is on GitHub; a draft is deleted.
         async remove(plan, item) {
             await graphql(`mutation($p: ID!, $i: ID!) { deleteProjectV2Item(input: { projectId: $p, itemId: $i }) { deletedItemId } }`,

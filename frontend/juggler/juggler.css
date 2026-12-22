@@ -300,6 +300,22 @@ textarea.description {
     font-size: 1.1rem;
 }
 
+.todo .pomo {
+    margin-left: -0.3rem;
+    line-height: 0;
+}
+
+.todo .pomo img {
+    width: 1.2rem;
+    height: 1.2rem;
+}
+
+.undo-button {
+    margin-left: 0.4rem;
+    padding: 0.15rem 0.6rem;
+    font-size: 0.85rem;
+}
+
 .todo .handle {
     flex: none;
     margin-right: -0.4rem;

@@ -14,7 +14,8 @@ import { buildViews, groupByProject, projectOf, afterIdFor } from './views.js';
 import { createItemStore } from './store.js';
 import { createJugglerStorage } from './storage.js';
 import { createSessionLog } from './session-log.js';
-import { SPACE_KEY, chooseSpace, placeOf } from './space.js';
+import { SPACE_KEY, chooseSpace, placeOf, placeEntryOf } from './space.js';
+import { leaveStart, LAST_PROJECT_KEY } from './handoff.js';
 import { createTimer } from './timer.js';
 import { createPomodorifyImport } from './pomodorify-import.js';
 import { createPlanApi, issueDeadline } from './plan-api.js';
@@ -26,6 +27,8 @@ const $ = (id) => document.getElementById(id);
 const PLAN_KEY = 'juggler_plan';
 const STALE_MS = 60000;      // coming back to the tab reloads a list older than this
 const LONG_HOURS = 4;        // Stop asks how much to log beyond this
+const UNDO_MS = 10000;       // how long UNDO stays after marking a to-do done
+const TRACK_PAGE = 'track/index.html';
 
 const jugglerStorage = createJugglerStorage();
 const githubSettings = createGithubSettings(jugglerStorage);
@@ -182,6 +185,8 @@ function todoRow(item, today, sortable = false) {
                 el('span', { className: late ? 'late' : '', textContent: formatWhen(item.when, today) }),
                 ['', place, item.epic?.title, ...(item.labels ?? []).map(l => `#${l}`)].filter(t => t != null).join(' · '))),
         el('button', { className: 'go', textContent: '▶\uFE0E', title: 'Start timer', ariaLabel: `Start: ${item.title}`, onclick: () => startTimer(item) }),
+        el('button', { className: 'go pomo', title: 'Pomodoro session with music', ariaLabel: `Pomodoro: ${item.title}`, onclick: (e) => busy(e.currentTarget, () => startPomodoro(item)) },
+            el('img', { src: 'track/icons/tomato.png', alt: '' })),
     );
     row.dataset.id = item.id;
     return row;
@@ -274,7 +279,7 @@ async function capture(event) {
             $('capture-description').value = '';
             captureWhen = SOMEDAY;
             render();
-            if (project?.repo) await planApi.triage(draft, project, null, putAndRender);
+            if (project?.repo) await fileIssue(draft, project);
         });
         if (saved) setStatus('');
         render();
@@ -285,6 +290,13 @@ async function capture(event) {
 function putAndRender(item) {
     store.put(item);
     render();
+}
+
+// Makes a draft an issue in a project, and remembers the project for the tomato.
+async function fileIssue(draft, entry, epic = null) {
+    const issue = await planApi.triage(draft, entry, epic, putAndRender);
+    localStorage.setItem(LAST_PROJECT_KEY, projectKey(entry));
+    return issue;
 }
 
 // --- one to-do ---
@@ -371,7 +383,7 @@ async function triage(event) {
     await busy(event.submitter, async () => {
         if (!await saveDescription()) return;
         const item = store.get(openItemId);
-        if (await attempt('Filing', () => planApi.triage(item, entry, epic, putAndRender))) setStatus('');
+        if (await attempt('Filing', () => fileIssue(item, entry, epic))) setStatus('');
     });
     $('item-popup').close();
 }
@@ -394,7 +406,22 @@ async function takeOff(what, item, action) {
 
 async function complete(item) {
     if (timer.current()?.itemId === item.id) await stopTimer();
-    if (await takeOff('Marking it done', item, planApi.complete)) setStatus(`Done: ${item.title}`);
+    if (await takeOff('Marking it done', item, planApi.complete)) showUndo(item);
+}
+
+// "Done: title · UNDO" for a few seconds. UNDO reopens the issue or unarchives the draft.
+let undoTimeout = null;
+function showUndo(item) {
+    clearTimeout(undoTimeout);
+    const undo = el('button', { className: 'quiet-button undo-button', textContent: 'UNDO', onclick: () => busy(undo, async () => {
+        clearTimeout(undoTimeout);
+        if (await attempt('Undoing', () => planApi.uncomplete(plan, item))) {
+            putAndRender(item);
+            setStatus(`Back: ${item.title}`);
+        }
+    }) });
+    $('status').replaceChildren(`Done: ${item.title} `, undo);
+    undoTimeout = setTimeout(() => { if ($('status').contains(undo)) setStatus(''); }, UNDO_MS);
 }
 
 async function removeItem(item) {
@@ -457,6 +484,35 @@ async function stopTimer() {
         if (!ok) return;
     }
     setStatus(`Logged ${formatClock(hours * 3600000)} to ${stopped.title}`);
+}
+
+// --- Pomodoro session on the track page ---
+
+// The tomato: makes a draft an issue first (in the last project one was made in),
+// then opens the track page with the issue and a playlist chosen, ready for START.
+async function startPomodoro(item) {
+    if (timer.current()) {
+        await stopTimer();
+        if (timer.current()) return;  // kept running at the "how much to log" question
+    }
+    const current = chooseSpace(settings, '', localStorage.getItem(SPACE_KEY));
+    let issue = item;
+    if (item.kind === 'draft') {
+        const entry = allProjects(settings).find(p => p.repo && projectKey(p) === localStorage.getItem(LAST_PROJECT_KEY));
+        if (!entry) {
+            openItem(item.id);
+            $('triage-note').textContent = 'Choose a project and CREATE. After that, the tomato files new to-dos there by itself.';
+            return;
+        }
+        if (!await attempt('Filing', async () => { issue = await fileIssue(item, entry); })) return;
+    }
+    const { space, entry } = placeEntryOf(issue, settings, current);
+    leaveStart({
+        space: space || current,
+        projectKey: entry ? projectKey(entry) : '',
+        issue: { id: issue.issueId, number: issue.number, title: issue.title, repo: issue.repo },
+    });
+    window.location.href = `${TRACK_PAGE}?space=${encodeURIComponent(space || current)}`;
 }
 
 // --- pull in an existing issue ---
@@ -746,7 +802,7 @@ $('project-github').addEventListener('change', onGithubProjectChange);
 $('project-cancel-button').addEventListener('click', () => $('project-popup').close());
 $('item-popup').addEventListener('close', saveDescription);
 $('item-start-button').addEventListener('click', () => { $('item-popup').close(); startTimer(store.get(openItemId)); });
-$('item-done-button').addEventListener('click', () => { $('item-popup').close(); complete(store.get(openItemId)); });
+$('item-close-button').addEventListener('click', () => $('item-popup').close());
 $('item-remove-button').addEventListener('click', () => removeItem(store.get(openItemId)));
 $('now-stop-button').addEventListener('click', stopTimer);
 

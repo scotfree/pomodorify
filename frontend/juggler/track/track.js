@@ -32,6 +32,7 @@ import { createPlanApi, issueDeadline } from '../plan-api.js';
 import { createItemStore } from '../store.js';
 import { SOMEDAY, localDay } from '../when.js';
 import { createWhenPicker } from '../when-picker.js';
+import { takeStart, choosePlaylist, LAST_PLAYLIST_KEY, LAST_PROJECT_KEY } from '../handoff.js';
 
 const REPLAY_ORDER_KEY = 'juggler_track_replay_order';
 
@@ -1022,6 +1023,7 @@ async function createIssue() {
             issueFields: field && estimate > 0 ? [{ fieldId: field.id, numberValue: estimate }] : [],
         });
         const key = $('project-select').value;
+        localStorage.setItem(LAST_PROJECT_KEY, key);
         github.issues.set(key, [issue, ...(github.issues.get(key) ?? [])]);
         renderIssueOptions(issue.id);
         $('new-issue-dialog').close();
@@ -1196,6 +1198,7 @@ function startSession(playlistId) {
         : target.labels;
     sessionTracks = playlist.tracks;
     runningId = playlist.id;
+    localStorage.setItem(LAST_PLAYLIST_KEY, playlist.id);
     current = { index: -1, startedAtMs: 0 };
     playing = false;
 
@@ -1496,12 +1499,46 @@ async function boot() {
         return;
     }
 
+    // Juggler's tomato: an issue to work on, set up before the lists are drawn.
+    const start = takeStart();
+    if (start) {
+        setSpace(start.space);
+        renderSpaces();
+        selectedId = choosePlaylist(playlists.list().map(p => p.id), localStorage.getItem(LAST_PLAYLIST_KEY));
+    }
     showScreen('home-screen');
     renderTotals();
     renderPlaylists();
     loadSpotifyPlaylists();
     setUpPlayer();
-    loadGithub();
+    loadGithub().then(() => start && chooseStartIssue(start));
+}
+
+// Selects the tomato's issue under its project. A new issue may not be listed by
+// GitHub yet, so it's added to the list. An issue in no listed project is timed
+// under its title with No project (hours then stay in the session log).
+async function chooseStartIssue({ projectKey: key, issue }) {
+    const entry = projectsIn(settings, space).find(p => projectKey(p) === key);
+    if (!entry || !githubSettings.getToken()) {
+        $('project-select').value = '';
+        $('project-input').value = issue.title;
+        onProjectChange();
+        setNote('issue-note', `${issue.repo}#${issue.number} isn't in a project in this space's settings, so the hours stay here.`);
+        return;
+    }
+    $('project-select').value = key;
+    await onProjectChange();
+    if ($('project-select').value !== key || !github.issues.has(key)) return;  // changed meanwhile, or failed to load
+    if (!selectedIssues().some(i => i.id === issue.id)) {
+        let repoId = null;
+        try {
+            repoId = await planApi.repoId(issue.repo);
+        } catch (error) {
+            console.error(error);
+        }
+        github.issues.set(key, [{ ...issue, updatedAt: '', repoId }, ...github.issues.get(key)]);
+    }
+    renderIssueOptions(issue.id);
 }
 
 boot();

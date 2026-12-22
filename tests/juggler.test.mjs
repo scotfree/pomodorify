@@ -8,7 +8,8 @@ import { createTimer } from '../frontend/juggler/timer.js';
 import { createPomodorifyImport } from '../frontend/juggler/pomodorify-import.js';
 import { createJugglerStorage } from '../frontend/juggler/storage.js';
 import { createSessionLog, totalsByTask, describeSessions, sessionsToCsv, sessionsToJson } from '../frontend/juggler/session-log.js';
-import { chooseSpace, projectsIn, placeOf } from '../frontend/juggler/space.js';
+import { chooseSpace, projectsIn, placeOf, placeEntryOf } from '../frontend/juggler/space.js';
+import { leaveStart, takeStart, choosePlaylist, START_KEY, START_MAX_AGE_MS } from '../frontend/juggler/handoff.js';
 import { issueNames, splitIssues } from '../frontend/juggler/track/picker.js';
 import { createGithubSettings } from '../frontend/track/github/settings.js';
 import { createPlanApi, issueDeadline, toItem, withDue, PLAN_TITLE } from '../frontend/juggler/plan-api.js';
@@ -308,6 +309,12 @@ test('where a to-do is logged', () => {
     assert.deepEqual(placeOf({ kind: 'draft' }, SETTINGS, 'Life'), { space: 'Life', project: '' });
     assert.deepEqual(placeOf(issue('y', 'next', { repo: 'q/r', projectPaths: [] }), SETTINGS, 'Life'), { space: '', project: 'r' });
 });
+test('the space and settings entry of a to-do, for the tomato', () => {
+    const mine = issue('x', 'next', { repo: 'me/juggler', projectPaths: [] });
+    assert.deepEqual(placeEntryOf(mine, SETTINGS, 'Work'), { space: 'Life', entry: LIFE });
+    assert.deepEqual(placeEntryOf({ kind: 'draft' }, SETTINGS, 'Work'), { space: 'Work', entry: null });
+    assert.deepEqual(placeEntryOf(issue('y', 'next', { repo: 'q/r', projectPaths: [] }), SETTINGS, 'Life'), { space: '', entry: null });
+});
 
 section('track page picker');
 test('issue names are titles, made unique only when needed', () => {
@@ -473,6 +480,41 @@ test('done closes an issue and archives a draft', async () => {
     await api.complete(PLAN, toItem('it', CONTENT, 'next'));
     await api.complete(PLAN, toItem('dr', { __typename: 'DraftIssue', title: 'd' }, 'next'));
     assert.deepEqual(gh.calls, [['closeIssue', { i: 'I1' }], ['archiveProjectV2Item', { p: 'P', i: 'dr' }]]);
+});
+
+test('undo reopens an issue and unarchives a draft', async () => {
+    const gh = fakeGithub({ reopenIssue: {}, unarchiveProjectV2Item: {} });
+    const api = createPlanApi(gh);
+    await api.uncomplete(PLAN, toItem('it', CONTENT, 'next'));
+    await api.uncomplete(PLAN, toItem('dr', { __typename: 'DraftIssue', title: 'd' }, 'next'));
+    assert.deepEqual(gh.calls, [['reopenIssue', { i: 'I1' }], ['unarchiveProjectV2Item', { p: 'P', i: 'dr' }]]);
+});
+
+section('Tomato handoff to the track page');
+const START = { space: 'Work', projectKey: 'scs/internal', issue: { id: 'I1', number: 3, title: 'Fix', repo: 'scs/internal' } };
+test('the start note is read once', () => {
+    const storage = fakeStorage();
+    leaveStart(START, { storage, now: 1000 });
+    assert.deepEqual(takeStart({ storage, now: 2000 }), { ...START, at: 1000 });
+    assert.equal(takeStart({ storage, now: 2000 }), null);
+    assert.equal(START_KEY in storage.data, false);
+});
+test('an old, broken or issue-less note is dropped', () => {
+    const storage = fakeStorage();
+    leaveStart(START, { storage, now: 0 });
+    assert.equal(takeStart({ storage, now: START_MAX_AGE_MS + 1 }), null);
+    assert.equal(START_KEY in storage.data, false);
+    storage.setItem(START_KEY, '{bad');
+    assert.equal(takeStart({ storage, now: 0 }), null);
+    leaveStart({ space: 'Work', issue: {} }, { storage, now: 0 });
+    assert.equal(takeStart({ storage, now: 0 }), null);
+    assert.equal(takeStart({ storage: fakeStorage(), now: 0 }), null);
+});
+test('the playlist is the last one played, else a random one', () => {
+    assert.equal(choosePlaylist(['a', 'b', 'c'], 'b', () => 0), 'b');
+    assert.equal(choosePlaylist(['a', 'b', 'c'], 'gone', () => 0.99), 'c');
+    assert.equal(choosePlaylist(['a', 'b', 'c'], null, () => 0), 'a');
+    assert.equal(choosePlaylist([], 'b'), null);
 });
 
 for (const run of pending) await run();
